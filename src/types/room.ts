@@ -1,0 +1,184 @@
+export type FurnitureCategory =
+  | 'bedroom'
+  | 'living'
+  | 'shelves'
+  | 'kitchen_dining'
+  | 'bathroom'
+  | 'lighting'
+  | 'custom';
+
+export type FurnitureType =
+  | 'bed'
+  | 'bedside_table'
+  | 'dresser'
+  | 'vanity'
+  | 'desk'
+  | 'chair'
+  | 'standing_mirror'
+  | 'clothes_shelf'
+  | 'laundry_bin'
+  | 'couch'
+  | 'tv_console'
+  | 'coffee_table'
+  | 'side_table'
+  | 'rug'
+  | 'plant'
+  | 'empty_wall_shelf'
+  | 'bookshelf'
+  | 'dining_table'
+  | 'kitchen_counter'
+  | 'fridge'
+  | 'stove'
+  | 'bathtub'
+  | 'toilet'
+  | 'sink_vanity'
+  | 'ceiling_light'
+  | 'floor_lamp'
+  | 'pendant_light'
+  | 'lone_light'
+  | 'custom_block';
+
+export type OpeningType = 'door' | 'window';
+
+export type ToolMode = 'select' | 'draw_wall' | 'add_door' | 'add_window' | 'measure';
+
+export type ViewMode = 'split' | '2d' | '3d';
+
+export type SnapIncrement = 0 | 0.25 | 0.5 | 1 | 3 | 6;
+
+export interface Wall {
+  id: string;
+  x1: number; // inches
+  y1: number; // inches
+  x2: number; // inches
+  y2: number; // inches
+  height: number; // inches
+  thickness: number; // inches
+  color?: string;
+  wallpaperImage?: string; // data URL
+}
+
+export interface Opening {
+  id: string;
+  wallId: string;
+  type: OpeningType;
+  offset: number;
+  width: number;
+  height: number;
+  sillHeight: number;
+  swingSide: 1 | -1;
+  hingeSide: 'start' | 'end';
+}
+
+export interface FurnitureItem {
+  id: string;
+  type: FurnitureType;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  height: number;
+  elevation?: number;
+  rotation: number;
+  color?: string;
+  secondaryColor?: string;
+  variant?: string;
+  customImage?: string; // data URL (sheets, rug, cushion, screen, etc.)
+  showAccents?: boolean; // e.g., pillows/throw/books/chairs toggle
+  lightEnabled?: boolean;
+  lightIntensity?: number;
+  lightColor?: string;
+}
+
+export interface MeasureMark {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface AtmosphereSettings {
+  lightingMode: 'even' | 'realistic';
+  timeOfDay: 'day' | 'night';
+  sunAzimuth: number; // degrees 0..360
+  sunElevation: number; // degrees 15..85
+  exposure: number; // 0.6..1.6
+  ambient: number; // 0.2..1.4
+  warmth: number; // -1..1
+}
+
+export interface RoomState {
+  name: string;
+  walls: Wall[];
+  openings: Opening[];
+  furniture: FurnitureItem[];
+  measurements?: MeasureMark[];
+  floorColor?: string;
+  floorImage?: string;
+}
+
+export interface FurnitureCatalogItem {
+  type: FurnitureType;
+  category: FurnitureCategory;
+  label: string;
+  defaultName: string;
+  width: number;
+  depth: number;
+  height: number;
+  defaultElevation?: number;
+  defaultColor: string;
+  defaultSecondaryColor?: string;
+  defaultVariant?: string;
+  defaultLightEnabled?: boolean;
+  defaultLightIntensity?: number;
+  defaultLightColor?: string;
+  description: string;
+  presets?: Array<{
+    label: string;
+    width: number;
+    depth: number;
+    height: number;
+    elevation?: number;
+    variant?: string;
+  }>;
+}
+
+export type ClearanceTier = 'cramped' | 'minimal' | 'standard' | 'generous';
+
+export interface ClearanceMeasurement {
+  id: string;
+  itemId: string;
+  direction: 'left' | 'right' | 'front' | 'back';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  distance: number;
+  tier: ClearanceTier;
+  label: string;
+}
+
+export type DiagnosticCategory = 'problem' | 'feng_shui';
+export type DiagnosticSeverity = 'error' | 'warning' | 'good' | 'info';
+
+export interface DiagnosticNote {
+  id: string;
+  category: DiagnosticCategory;
+  severity: DiagnosticSeverity;
+  title: string;
+  message: string;
+  suggestion?: string;
+  relatedItemIds: string[];
+  relatedOpeningIds?: string[];
+  relatedWallIds?: string[];
+  anchor?: { x: number; y: number };
+}
+
+export interface AlignmentGuide {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
