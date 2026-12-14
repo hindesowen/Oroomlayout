@@ -46,6 +46,7 @@ export type FurnitureType =
   | 'curtains'
   | 'monitor'
   | 'floor_trim'
+  | 'floor_pad'
   | 'radiator'
   | 'custom_block';
 

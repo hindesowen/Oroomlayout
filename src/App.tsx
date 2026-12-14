@@ -497,6 +497,48 @@ export function App() {
     setRoom((prev) => ({ ...prev, floorplanRef }));
   }, []);
 
+  const handleAddFloorSlab = useCallback(() => {
+    let cx = 60;
+    let cy = 84;
+    let w = 144;
+    let d = 144;
+    if (room.walls.length > 0) {
+      const xs = room.walls.flatMap((wl) => [wl.x1, wl.x2]);
+      const ys = room.walls.flatMap((wl) => [wl.y1, wl.y2]);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      cx = Math.round((minX + maxX) / 2);
+      cy = Math.round((minY + maxY) / 2);
+      w = Math.max(48, Math.round(maxX - minX));
+      d = Math.max(48, Math.round(maxY - minY));
+    }
+    const existingCount = room.furniture.filter((f) => f.type === 'floor_pad').length;
+    const item: FurnitureItem = {
+      id: makeId('flr'),
+      type: 'floor_pad',
+      name: existingCount === 0 ? 'Apartment Floor' : `Floor Slab ${existingCount + 1}`,
+      x: cx,
+      y: cy,
+      width: w,
+      depth: d,
+      height: 0.4,
+      elevation: 0,
+      rotation: 0,
+      color: '#ffffff',
+      secondaryColor: '#c8a882',
+      woodTexture: true,
+      variant: 'planks',
+    };
+    commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
+    setSelectedId(item.id);
+    setSelectedKind('furniture');
+    setTool('select');
+    if (isMobile) setMobileSheet(null);
+    else setShowInspectorWin(true);
+  }, [room.walls, room.furniture, commitRoom, isMobile]);
+
   const handleAddFurniture = useCallback(
     (
       spec: FurnitureCatalogItem,
@@ -1100,6 +1142,7 @@ export function App() {
               scanRef={scanRef}
               onChangeScanRef={setScanRef}
               onUpdateFloorplanRef={handleUpdateFloorplanRef}
+              onAddFloorSlab={handleAddFloorSlab}
             />
           </DraggableWindow>
         )}
@@ -1245,6 +1288,7 @@ export function App() {
                       scanRef={scanRef}
                       onChangeScanRef={setScanRef}
                       onUpdateFloorplanRef={handleUpdateFloorplanRef}
+                      onAddFloorSlab={handleAddFloorSlab}
                     />
                   )}
                   {mobileSheet === 'inspector' && (

@@ -72,6 +72,17 @@ type DragState =
   | { type: 'none' }
   | { type: 'pan'; startClient: Vec2; startOffset: Vec2 }
   | { type: 'furniture'; id: string; grabOffset: Vec2 }
+  | {
+      type: 'resize_item';
+      id: string;
+      handle: 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+      startWorld: Vec2;
+      startX: number;
+      startY: number;
+      startW: number;
+      startD: number;
+      rotation: number;
+    }
   | { type: 'label'; id: string; grabOffset: Vec2 }
   | { type: 'rotate'; id: string }
   | { type: 'wall_endpoint'; wallId: string; end: 'start' | 'end' }
@@ -457,6 +468,49 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       onUpdateLabel(drag.id, {
         x: snapValue(world.x - drag.grabOffset.x, effSnap),
         y: snapValue(world.y - drag.grabOffset.y, effSnap),
+      });
+      return;
+    }
+
+    if (drag.type === 'resize_item') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      const rad = (drag.rotation * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      // Transform world delta into item-local axes
+      const localDx = dx * cos + dy * sin;
+      const localDy = -dx * sin + dy * cos;
+      const effSnap: SnapIncrement = altPressed ? 0 : snap;
+
+      let nextW = drag.startW;
+      let nextD = drag.startD;
+      let shiftLocalX = 0;
+      let shiftLocalY = 0;
+
+      if (drag.handle.includes('e')) {
+        nextW = Math.max(12, snapValue(drag.startW + localDx, effSnap));
+        shiftLocalX = (nextW - drag.startW) / 2;
+      } else if (drag.handle.includes('w')) {
+        nextW = Math.max(12, snapValue(drag.startW - localDx, effSnap));
+        shiftLocalX = -(nextW - drag.startW) / 2;
+      }
+
+      if (drag.handle.includes('s')) {
+        nextD = Math.max(12, snapValue(drag.startD + localDy, effSnap));
+        shiftLocalY = (nextD - drag.startD) / 2;
+      } else if (drag.handle.includes('n')) {
+        nextD = Math.max(12, snapValue(drag.startD - localDy, effSnap));
+        shiftLocalY = -(nextD - drag.startD) / 2;
+      }
+
+      const nextX = roundClean(drag.startX + shiftLocalX * cos - shiftLocalY * sin, 2);
+      const nextY = roundClean(drag.startY + shiftLocalX * sin + shiftLocalY * cos, 2);
+      onUpdateFurniture(drag.id, {
+        width: roundClean(nextW, 2),
+        depth: roundClean(nextD, 2),
+        x: nextX,
+        y: nextY,
       });
       return;
     }
@@ -853,6 +907,65 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             </g>
           )}
 
+          {/* Custom Draggable & Resizable Floor Slabs (underneath walls & furniture) */}
+          {room.furniture
+            .filter((f) => f.type === 'floor_pad')
+            .map((fp) => {
+              const isSel = selectedKind === 'furniture' && selectedId === fp.id;
+              const hw = fp.width / 2;
+              const hd = fp.depth / 2;
+              const fillColor =
+                fp.color && fp.color !== '#ffffff'
+                  ? fp.color
+                  : fp.variant === 'tile'
+                  ? '#eef2f6'
+                  : '#f3e8d7';
+              return (
+                <g
+                  key={fp.id}
+                  transform={`translate(${fp.x}, ${fp.y}) rotate(${fp.rotation})`}
+                  onPointerDown={(e) => {
+                    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                    if (activePointersRef.current.size >= 2) return;
+                    if (tool !== 'select') return;
+                    e.stopPropagation();
+                    onSelect(fp.id, 'furniture');
+                    const w = screenToWorld(e.clientX, e.clientY);
+                    setDrag({
+                      type: 'furniture',
+                      id: fp.id,
+                      grabOffset: { x: w.x - fp.x, y: w.y - fp.y },
+                    });
+                  }}
+                  style={{ cursor: tool === 'select' ? 'grab' : 'inherit' }}
+                >
+                  <rect
+                    x={-hw}
+                    y={-hd}
+                    width={fp.width}
+                    height={fp.depth}
+                    fill={fillColor}
+                    fillOpacity={0.72}
+                    stroke={isSel ? '#0a84ff' : '#94a3b8'}
+                    strokeWidth={isSel ? 1.4 : 0.7}
+                    strokeDasharray={isSel ? undefined : '3 2'}
+                  />
+                  <text
+                    x={0}
+                    y={0}
+                    fill="#64748b"
+                    fontSize={4}
+                    fontWeight={600}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    style={{ pointerEvents: 'none' }}
+                  >
+                    Floor ({formatFeetInches(fp.width)} × {formatFeetInches(fp.depth)})
+                  </text>
+                </g>
+              );
+            })}
+
           {/* Smart alignment guides */}
           {guides.map((g, i) => (
             <line
@@ -1090,8 +1203,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             </g>
           )}
 
-          {/* Furniture Items: Rugs bottom -> Floor items middle -> Elevated wall shelves top */}
+          {/* Furniture Items: Rugs bottom -> Floor items middle -> Elevated wall shelves top (floor_pad drawn below walls) */}
           {[...room.furniture]
+            .filter((f) => f.type !== 'floor_pad')
             .sort((a, b) => {
               const rank = (x: FurnitureItem) =>
                 x.type === 'rug' ? -1 : (x.elevation ?? 0);
@@ -1176,6 +1290,82 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                 </g>
               );
             })}
+
+          {/* Corner & Edge Drag-Resize Handles on Top for Selected Floor Slab / Rug / Custom Block */}
+          {selectedKind === 'furniture' &&
+            selectedId &&
+            (() => {
+              const selItem = room.furniture.find((f) => f.id === selectedId);
+              if (
+                !selItem ||
+                (selItem.type !== 'floor_pad' &&
+                  selItem.type !== 'rug' &&
+                  selItem.type !== 'custom_block')
+              ) {
+                return null;
+              }
+              const hw = selItem.width / 2;
+              const hd = selItem.depth / 2;
+              const handles: Array<{
+                key: 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+                hx: number;
+                hy: number;
+                cursor: string;
+              }> = [
+                { key: 'nw', hx: -hw, hy: -hd, cursor: 'nwse-resize' },
+                { key: 'n', hx: 0, hy: -hd, cursor: 'ns-resize' },
+                { key: 'ne', hx: hw, hy: -hd, cursor: 'nesw-resize' },
+                { key: 'e', hx: hw, hy: 0, cursor: 'ew-resize' },
+                { key: 'se', hx: hw, hy: hd, cursor: 'nwse-resize' },
+                { key: 's', hx: 0, hy: hd, cursor: 'ns-resize' },
+                { key: 'sw', hx: -hw, hy: hd, cursor: 'nesw-resize' },
+                { key: 'w', hx: -hw, hy: 0, cursor: 'ew-resize' },
+              ];
+              return (
+                <g transform={`translate(${selItem.x}, ${selItem.y}) rotate(${selItem.rotation})`}>
+                  <rect
+                    x={-hw}
+                    y={-hd}
+                    width={selItem.width}
+                    height={selItem.depth}
+                    fill="none"
+                    stroke="#0a84ff"
+                    strokeWidth={1.1}
+                    strokeDasharray="3 2"
+                    style={{ pointerEvents: 'none' }}
+                  />
+                  {handles.map((h) => (
+                    <rect
+                      key={h.key}
+                      x={h.hx - 3.2}
+                      y={h.hy - 3.2}
+                      width={6.4}
+                      height={6.4}
+                      rx={1.5}
+                      fill="#ffffff"
+                      stroke="#0a84ff"
+                      strokeWidth={1.2}
+                      style={{ cursor: h.cursor }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const w = screenToWorld(e.clientX, e.clientY);
+                        setDrag({
+                          type: 'resize_item',
+                          id: selItem.id,
+                          handle: h.key,
+                          startWorld: w,
+                          startX: selItem.x,
+                          startY: selItem.y,
+                          startW: selItem.width,
+                          startD: selItem.depth,
+                          rotation: selItem.rotation,
+                        });
+                      }}
+                    />
+                  ))}
+                </g>
+              );
+            })()}
 
           {/* Active Drag Snap Coordinate Pill */}
           {drag.type === 'furniture' &&

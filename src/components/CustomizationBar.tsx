@@ -150,6 +150,14 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
     { id: 'rect', label: 'Rect' },
     { id: 'round', label: 'Round' },
   ],
+  floor_trim: [
+    { id: 'baseboard', label: 'Baseboard' },
+  ],
+  floor_pad: [
+    { id: 'planks', label: 'Oak Planks' },
+    { id: 'tile', label: 'Tile Grid' },
+    { id: 'solid', label: 'Solid Color' },
+  ],
   rug: [
     { id: 'patterned', label: 'Patterned' },
     { id: 'solid', label: 'Solid' },
@@ -489,7 +497,7 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
             Width (in)
             <ScrubNumberInput
               min={2}
-              max={240}
+              max={selectedFurniture.type === 'floor_pad' ? 2400 : 240}
               step={0.5}
               value={selectedFurniture.width}
               onChange={(width) => onUpdateFurniture(selectedFurniture.id, { width })}
@@ -499,7 +507,7 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
             Depth (in)
             <ScrubNumberInput
               min={1}
-              max={240}
+              max={selectedFurniture.type === 'floor_pad' ? 2400 : 240}
               step={0.5}
               value={selectedFurniture.depth}
               onChange={(depth) => onUpdateFurniture(selectedFurniture.id, { depth })}
@@ -508,7 +516,7 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           <label>
             Height (in)
             <ScrubNumberInput
-              min={1}
+              min={0.2}
               max={140}
               step={1}
               value={selectedFurniture.height}

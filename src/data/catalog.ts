@@ -782,7 +782,27 @@ export const FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     ],
   },
 
-  // CUSTOM BLOCK BUILDER
+  // CUSTOM FLOOR SLAB & BLOCK BUILDER
+  {
+    type: 'floor_pad',
+    category: 'custom',
+    label: 'Floor Surface (Drag Resize)',
+    defaultName: 'Custom Floor',
+    width: 144,
+    depth: 144,
+    height: 0.4,
+    defaultElevation: 0,
+    defaultColor: '#ffffff',
+    defaultSecondaryColor: '#c8a882',
+    defaultWoodTexture: true,
+    defaultVariant: 'planks',
+    description: 'Freely draggable & corner-resizable 2D/3D floor slab (wood planks, tile, solid, or custom photo)',
+    presets: [
+      { label: '10×10 ft (120×120")', width: 120, depth: 120, height: 0.4, variant: 'planks' },
+      { label: '15×20 ft (180×240")', width: 180, depth: 240, height: 0.4, variant: 'planks' },
+      { label: 'Tile Bath/Kitchen (96×96")', width: 96, depth: 96, height: 0.4, variant: 'tile' },
+    ],
+  },
   {
     type: 'custom_block',
     category: 'custom',

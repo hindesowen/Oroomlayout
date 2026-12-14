@@ -558,7 +558,7 @@ export function buildFurnitureMesh(
     obj.traverse((child) => {
       child.userData = { id: item.id, kind: 'furniture' };
       if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = item.type !== 'rug';
+        child.castShadow = item.type !== 'rug' && item.type !== 'floor_pad';
         child.receiveShadow = true;
       }
     });
@@ -1069,6 +1069,25 @@ export function buildFurnitureMesh(
         }
       }
     }
+  } else if (item.type === 'floor_pad') {
+    let mapTex: THREE.Texture | null = customTex;
+    if (!mapTex && item.variant !== 'solid' && item.woodTexture !== false) {
+      const baseSrc = item.variant === 'tile' ? textures.rugPattern : textures.floorMap;
+      const cloned = baseSrc.clone();
+      cloned.needsUpdate = true;
+      cloned.wrapS = cloned.wrapT = THREE.RepeatWrapping;
+      cloned.repeat.set(Math.max(1, w / 8), Math.max(1, d / 8));
+      mapTex = cloned;
+    }
+    const floorSlabMat = new THREE.MeshStandardMaterial({
+      color: customTex ? '#ffffff' : baseColor,
+      map: mapTex,
+      roughness: item.variant === 'tile' ? 0.35 : 0.62,
+      metalness: 0.05,
+    });
+    const slabMesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, d), floorSlabMat);
+    slabMesh.position.y = 0.008;
+    group.add(slabMesh);
   } else if (item.type === 'rug') {
     const rugMat = new THREE.MeshStandardMaterial({
       color: customTex ? '#ffffff' : baseColor,

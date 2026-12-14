@@ -617,6 +617,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       worldGroup.add(
         buildFurnitureMesh(item, textures, isSel, hasErr, hasWarn, onTexReady, isNight)
       );
+      // Matching ceiling over custom floor_pad slabs so Eye Walk Mode covers draggable floors too!
+      if (item.type === 'floor_pad' && ceilingGroup) {
+        const padCeil = new THREE.Mesh(
+          new THREE.PlaneGeometry(item.width * S, item.depth * S),
+          eyeCeilingMat
+        );
+        padCeil.rotation.order = 'YXZ';
+        padCeil.rotation.y = -(item.rotation * Math.PI) / 180;
+        padCeil.rotation.x = -Math.PI / 2;
+        padCeil.position.set(item.x * S, maxWallHeight, item.y * S);
+        padCeil.receiveShadow = true;
+        padCeil.castShadow = isRealistic;
+        ceilingGroup.add(padCeil);
+      }
     }
   }, [room, analysis, selectedId, selectedKind, textures, roomMetrics, texVersion, isRealistic, isNight, eyeMode]);
 

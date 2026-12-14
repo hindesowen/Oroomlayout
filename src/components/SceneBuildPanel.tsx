@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Grid2X2,
+  Maximize2,
   MousePointer,
   PenTool,
   Ruler,
@@ -42,6 +43,7 @@ interface SceneBuildPanelProps {
   scanRef: ScanReference | null;
   onChangeScanRef: (scan: ScanReference | null) => void;
   onUpdateFloorplanRef: (fp: FloorplanReference | null) => void;
+  onAddFloorSlab: () => void;
 }
 
 export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
@@ -59,6 +61,7 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
   scanRef,
   onChangeScanRef,
   onUpdateFloorplanRef,
+  onAddFloorSlab,
 }) => {
   const [sceneQuery, setSceneQuery] = useState('');
   const [rectW, setRectW] = useState(120);
@@ -132,6 +135,16 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
           <Type size={14} /> <span>Text Label</span>
         </button>
       </div>
+
+      <button
+        type="button"
+        className="tool-btn"
+        style={{ width: '100%', marginTop: 6, justifyContent: 'center' }}
+        onClick={onAddFloorSlab}
+        title="Add a resizable Floor Slab (drag corners or edges in 2D to any size)"
+      >
+        <Maximize2 size={14} /> <span>+ Add Floor Slab (Drag Resize)</span>
+      </button>
 
       {/* Contextual tool config */}
       {tool === 'draw_wall' && (

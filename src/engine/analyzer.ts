@@ -92,7 +92,8 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
   const itemPolys = new Map<string, Vec2[][]>();
   for (const item of room.furniture) {
     itemPolys.set(item.id, getItemCollisionPolygons(item, 0.4));
-    clearancesByItem[item.id] = item.type === 'rug' ? [] : computeItemClearances(item, room);
+    clearancesByItem[item.id] =
+      item.type === 'rug' || item.type === 'floor_pad' ? [] : computeItemClearances(item, room);
   }
 
   // 1. Overlapping furniture (checks both 2D footprint AND vertical Z range; rugs sit flat underneath!)
@@ -103,6 +104,8 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
       if (
         a.type === 'rug' ||
         b.type === 'rug' ||
+        a.type === 'floor_pad' ||
+        b.type === 'floor_pad' ||
         a.type === 'floor_trim' ||
         b.type === 'floor_trim' ||
         a.type === 'curtains' ||
@@ -144,6 +147,7 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
   for (const item of room.furniture) {
     if (
       item.type === 'floor_trim' ||
+      item.type === 'floor_pad' ||
       item.type === 'curtains' ||
       item.type === 'picture_frame' ||
       item.type === 'string_lights' ||
@@ -207,7 +211,7 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
       doorInfos.push({ opening: op, wall, world });
       const swingPoly = getDoorSwingPolygon(wall, op, 8);
       for (const item of room.furniture) {
-        if (item.type === 'rug') continue;
+        if (item.type === 'rug' || item.type === 'floor_pad' || item.type === 'floor_trim') continue;
         const zMin = item.elevation ?? 0;
         if (zMin >= op.height) continue; // mounted entirely above door top
         const polys = itemPolys.get(item.id)!;
