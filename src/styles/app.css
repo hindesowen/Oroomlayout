@@ -178,6 +178,13 @@ select {
   cursor: pointer;
 }
 
+.toggle-chip span {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .toggle-chip:hover {
   background: var(--glass-hover);
   color: var(--text-main);
