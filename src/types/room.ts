@@ -1,4 +1,5 @@
 export type FurnitureCategory =
+  | 'marketplace'
   | 'bedroom'
   | 'living'
   | 'shelves'
@@ -19,6 +20,8 @@ export type FurnitureType =
   | 'laundry_bin'
   | 'couch'
   | 'tv_console'
+  | 'tv'
+  | 'speaker'
   | 'coffee_table'
   | 'side_table'
   | 'rug'
@@ -94,6 +97,7 @@ export interface FurnitureItem {
   frameColor?: string;
   pillowColor?: string;
   tvSize?: number; // diagonal inches for TV (32, 43, 55, 65, 75, 85)
+  woodTexture?: boolean; // colorable wood grain texture toggle (frames, consoles, tables)
   variant?: string;
   customImage?: string; // data URL (sheets, rug, cushion, screen, picture frame)
   pipImage?: string; // secondary inset image for Picture-in-Picture frame
@@ -117,6 +121,20 @@ export interface FeatureNote {
   text: string;
   done: boolean;
   createdAt: number;
+}
+
+export interface FloorplanReference {
+  name: string;
+  url: string;
+  x: number; // center X inches
+  y: number; // center Y inches
+  width: number; // inches
+  depth: number; // inches
+  aspectRatio: number; // naturalWidth / naturalHeight
+  lockAspect?: boolean;
+  rotation: number; // degrees
+  opacity: number; // 0.1..1
+  visible: boolean;
 }
 
 export interface ScanReference {
@@ -159,6 +177,7 @@ export interface RoomState {
   measurements?: MeasureMark[];
   labels?: OverheadLabel[];
   featureNotes?: FeatureNote[];
+  floorplanRef?: FloorplanReference | null;
   floorColor?: string;
   floorImage?: string;
 }
@@ -177,6 +196,7 @@ export interface FurnitureCatalogItem {
   defaultFrameColor?: string;
   defaultPillowColor?: string;
   defaultTvSize?: number;
+  defaultWoodTexture?: boolean;
   defaultVariant?: string;
   defaultLightEnabled?: boolean;
   defaultLightIntensity?: number;

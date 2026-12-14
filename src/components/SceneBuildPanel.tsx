@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DOOR_PRESETS, ROOM_PRESETS, WINDOW_PRESETS } from '../data/catalog';
-import { RoomState, ScanReference, ToolMode } from '../types/room';
+import { FloorplanReference, RoomState, ScanReference, ToolMode } from '../types/room';
 import { formatFeetInches, getWallLength } from '../engine/geometry';
 import { ScrubNumberInput } from './ScrubNumberInput';
 import {
@@ -41,6 +41,7 @@ interface SceneBuildPanelProps {
   onQuickRectRoom: (widthIn: number, depthIn: number, heightIn: number) => void;
   scanRef: ScanReference | null;
   onChangeScanRef: (scan: ScanReference | null) => void;
+  onUpdateFloorplanRef: (fp: FloorplanReference | null) => void;
 }
 
 export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
@@ -57,6 +58,7 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
   onQuickRectRoom,
   scanRef,
   onChangeScanRef,
+  onUpdateFloorplanRef,
 }) => {
   const [sceneQuery, setSceneQuery] = useState('');
   const [rectW, setRectW] = useState(120);
@@ -313,6 +315,184 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
               </button>
             ))}
           </div>
+        </div>
+      </details>
+
+      {/* 2D Overhead Floorplan Reference Image */}
+      <details className="quick-room-details" style={{ marginTop: 6 }}>
+        <summary>2D Floorplan Reference Image</summary>
+        <div className="sub-config-box" style={{ marginTop: 6 }}>
+          <label className="upload-btn">
+            <Upload size={13} />
+            <span>
+              {room.floorplanRef ? 'Replace Reference Image' : 'Upload Floorplan Image'}
+            </span>
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+                  if (!dataUrl) return;
+                  const img = new Image();
+                  img.onload = () => {
+                    const ar = img.naturalWidth && img.naturalHeight
+                      ? img.naturalWidth / img.naturalHeight
+                      : 1;
+                    const initW = 240;
+                    const initD = Number((initW / ar).toFixed(1));
+                    onUpdateFloorplanRef({
+                      name: f.name,
+                      url: dataUrl,
+                      x: 60,
+                      y: 84,
+                      width: initW,
+                      depth: initD,
+                      aspectRatio: ar,
+                      lockAspect: true,
+                      rotation: 0,
+                      opacity: 0.45,
+                      visible: true,
+                    });
+                  };
+                  img.src = dataUrl;
+                };
+                reader.readAsDataURL(f);
+              }}
+            />
+          </label>
+
+          {room.floorplanRef && (() => {
+            const fp = room.floorplanRef;
+            return (
+              <>
+                <div className="scan-file-row">
+                  <span className="scan-file-name" title={fp.name}>
+                    {fp.name}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={fp.visible ? 'Hide Reference' : 'Show Reference'}
+                    onClick={() => onUpdateFloorplanRef({ ...fp, visible: !fp.visible })}
+                  >
+                    {fp.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    title="Remove Floorplan Image"
+                    onClick={() => onUpdateFloorplanRef(null)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={fp.lockAspect !== false}
+                    onChange={(e) =>
+                      onUpdateFloorplanRef({ ...fp, lockAspect: e.target.checked })
+                    }
+                  />
+                  <span>Lock Aspect Ratio</span>
+                </label>
+
+                <div className="inline-2">
+                  <label>
+                    Width (in)
+                    <ScrubNumberInput
+                      min={12}
+                      max={2400}
+                      step={2}
+                      value={fp.width}
+                      onChange={(width) =>
+                        onUpdateFloorplanRef({
+                          ...fp,
+                          width,
+                          depth:
+                            fp.lockAspect !== false && fp.aspectRatio > 0
+                              ? Number((width / fp.aspectRatio).toFixed(1))
+                              : fp.depth,
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Depth (in)
+                    <ScrubNumberInput
+                      min={12}
+                      max={2400}
+                      step={2}
+                      value={fp.depth}
+                      onChange={(depth) =>
+                        onUpdateFloorplanRef({
+                          ...fp,
+                          depth,
+                          width:
+                            fp.lockAspect !== false && fp.aspectRatio > 0
+                              ? Number((depth * fp.aspectRatio).toFixed(1))
+                              : fp.width,
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div className="inline-3">
+                  <label>
+                    Center X
+                    <ScrubNumberInput
+                      min={-1200}
+                      max={1200}
+                      step={1}
+                      value={fp.x}
+                      onChange={(x) => onUpdateFloorplanRef({ ...fp, x })}
+                    />
+                  </label>
+                  <label>
+                    Center Y
+                    <ScrubNumberInput
+                      min={-1200}
+                      max={1200}
+                      step={1}
+                      value={fp.y}
+                      onChange={(y) => onUpdateFloorplanRef({ ...fp, y })}
+                    />
+                  </label>
+                  <label>
+                    Rotate (°)
+                    <ScrubNumberInput
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={fp.rotation}
+                      onChange={(rotation) => onUpdateFloorplanRef({ ...fp, rotation })}
+                    />
+                  </label>
+                </div>
+
+                <label>
+                  Opacity ({Math.round(fp.opacity * 100)}%)
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={fp.opacity}
+                    onChange={(e) =>
+                      onUpdateFloorplanRef({ ...fp, opacity: Number(e.target.value) })
+                    }
+                  />
+                </label>
+              </>
+            );
+          })()}
         </div>
       </details>
 

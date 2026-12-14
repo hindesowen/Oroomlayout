@@ -28,6 +28,7 @@ import {
   Vec2,
 } from '../engine/geometry';
 import { AnalysisResult } from '../engine/analyzer';
+import { computeSurround51Plan } from '../engine/surround51';
 import { Maximize2, Ruler, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface Canvas2DProps {
@@ -526,6 +527,18 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
   const floorPolygons = useMemo(() => extractRoomPolygons(room.walls), [room.walls]);
 
+  // Show live 5.1 surround placement overlay whenever a speaker is selected, hovered, or dragged
+  const speakerOverlayActive = useMemo(() => {
+    const checkId = drag.type === 'furniture' ? drag.id : selectedKind === 'furniture' ? selectedId : hoveredItemId;
+    if (!checkId) return false;
+    return room.furniture.some((f) => f.id === checkId && f.type === 'speaker');
+  }, [drag, selectedId, selectedKind, hoveredItemId, room.furniture]);
+
+  const surroundPlan = useMemo(
+    () => (speakerOverlayActive ? computeSurround51Plan(room) : null),
+    [speakerOverlayActive, room]
+  );
+
   // ONLY show clearance lines & red error highlights when hovering over an object (or actively dragging it)!
   const activeHoverTargetId =
     drag.type === 'furniture' ? drag.id : hoveredItemId;
@@ -821,6 +834,24 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               stroke="none"
             />
           ))}
+
+          {/* Scaled 2D Floorplan Reference Image Overlay (underneath walls so user can trace) */}
+          {room.floorplanRef && room.floorplanRef.visible && room.floorplanRef.url && (
+            <g
+              transform={`translate(${room.floorplanRef.x}, ${room.floorplanRef.y}) rotate(${room.floorplanRef.rotation})`}
+              style={{ pointerEvents: 'none' }}
+            >
+              <image
+                href={room.floorplanRef.url}
+                x={-room.floorplanRef.width / 2}
+                y={-room.floorplanRef.depth / 2}
+                width={room.floorplanRef.width}
+                height={room.floorplanRef.depth}
+                preserveAspectRatio="none"
+                opacity={room.floorplanRef.opacity}
+              />
+            </g>
+          )}
 
           {/* Smart alignment guides */}
           {guides.map((g, i) => (
@@ -1367,6 +1398,122 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             );
           })}
 
+          {/* Interactive 5.1 Surround Sound Acoustic Guide Overlay */}
+          {surroundPlan && (
+            <g style={{ pointerEvents: 'none' }}>
+              <circle
+                cx={surroundPlan.listener.x}
+                cy={surroundPlan.listener.y}
+                r={surroundPlan.ringRadius}
+                fill="none"
+                stroke="#10b981"
+                strokeWidth={0.6}
+                strokeDasharray="3 2"
+                strokeOpacity={0.55}
+              />
+              {/* Sweet spot listener marker */}
+              <circle
+                cx={surroundPlan.listener.x}
+                cy={surroundPlan.listener.y}
+                r={4.2}
+                fill="#065f46"
+                stroke="#34d399"
+                strokeWidth={0.9}
+              />
+              <text
+                x={surroundPlan.listener.x}
+                y={surroundPlan.listener.y + 0.3}
+                fill="#ffffff"
+                fontSize={3.6}
+                fontWeight={700}
+                textAnchor="middle"
+                dominantBaseline="central"
+              >
+                EAR
+              </text>
+
+              {surroundPlan.targets.map((tgt) => {
+                const radFace = ((tgt.facingDeg + 90) * Math.PI) / 180;
+                const matchedSpk = tgt.assignedSpeakerId
+                  ? room.furniture.find((f) => f.id === tgt.assignedSpeakerId)
+                  : null;
+                const isThisSelected =
+                  selectedKind === 'furniture' && selectedId && tgt.assignedSpeakerId === selectedId;
+                const isClose = tgt.distanceError !== undefined && tgt.distanceError <= 6;
+
+                return (
+                  <g key={`s51-${tgt.role}`}>
+                    {/* Acoustic sightline from sweet spot */}
+                    <line
+                      x1={surroundPlan.listener.x}
+                      y1={surroundPlan.listener.y}
+                      x2={tgt.x}
+                      y2={tgt.y}
+                      stroke="#10b981"
+                      strokeWidth={0.55}
+                      strokeDasharray="2 1.8"
+                      strokeOpacity={0.65}
+                    />
+                    {/* Connecting placement guide from existing speaker to optimal coordinate */}
+                    {matchedSpk && (
+                      <>
+                        <line
+                          x1={matchedSpk.x}
+                          y1={matchedSpk.y}
+                          x2={tgt.x}
+                          y2={tgt.y}
+                          stroke={isClose ? '#16a34a' : isThisSelected ? '#0a84ff' : '#f59e0b'}
+                          strokeWidth={isThisSelected ? 1.15 : 0.8}
+                          strokeDasharray="2.2 1.4"
+                        />
+                        {tgt.distanceError !== undefined && tgt.distanceError > 2 && (
+                          <text
+                            x={(matchedSpk.x + tgt.x) / 2}
+                            y={(matchedSpk.y + tgt.y) / 2 - 2.5}
+                            fill={isThisSelected ? '#0a84ff' : '#b45309'}
+                            fontSize={3.2}
+                            fontWeight={700}
+                            textAnchor="middle"
+                          >
+                            {Math.round(tgt.distanceError)}&quot; to {tgt.role}
+                          </text>
+                        )}
+                      </>
+                    )}
+                    {/* Optimal target node */}
+                    <circle
+                      cx={tgt.x}
+                      cy={tgt.y}
+                      r={4.4}
+                      fill={matchedSpk && isClose ? '#16a34a' : 'rgba(16, 185, 129, 0.2)'}
+                      stroke="#10b981"
+                      strokeWidth={0.9}
+                    />
+                    <line
+                      x1={tgt.x}
+                      y1={tgt.y}
+                      x2={tgt.x + Math.cos(radFace) * 6.5}
+                      y2={tgt.y + Math.sin(radFace) * 6.5}
+                      stroke="#10b981"
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={tgt.x}
+                      y={tgt.y + 0.3}
+                      fill={matchedSpk && isClose ? '#ffffff' : '#065f46'}
+                      fontSize={3.2}
+                      fontWeight={700}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                    >
+                      {tgt.role}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          )}
+
           {/* Wall Drawing Draft Line */}
           {tool === 'draw_wall' && wallDraftStart && draftEndPoint && (
             <g style={{ pointerEvents: 'none' }}>
@@ -1445,7 +1592,8 @@ const Furniture2DShape: React.FC<{
     item.type === 'picture_frame' ||
     item.type === 'string_lights' ||
     item.type === 'curtains' ||
-    item.type === 'floor_trim';
+    item.type === 'floor_trim' ||
+    item.type === 'tv';
 
   const fillBg = showError
     ? 'rgba(220, 38, 38, 0.12)'
@@ -1586,6 +1734,13 @@ const Furniture2DShape: React.FC<{
           strokeWidth={strokeW}
           strokeDasharray={isWallMounted ? '2 1.2' : undefined}
         />
+      ) : item.type === 'coffee_table' && item.variant === 'kidney' ? (
+        <path
+          d={`M ${-hw * 0.96} 0 C ${-hw * 0.96} ${-hd * 1.1}, ${-hw * 0.2} ${-hd * 1.04}, ${hw * 0.24} ${-hd * 0.64} C ${hw * 0.68} ${-hd * 0.32}, ${hw} ${-hd * 0.9}, ${hw * 0.96} ${hd * 0.12} C ${hw * 0.9} ${hd * 1.04}, ${hw * 0.1} ${hd * 0.92}, ${-hw * 0.36} ${hd * 0.68} C ${-hw * 0.76} ${hd * 0.48}, ${-hw * 0.96} ${hd * 0.72}, ${-hw * 0.96} 0 Z`}
+          fill={item.customImage ? `url(#${patternId})` : fillBg}
+          stroke={borderColor}
+          strokeWidth={strokeW}
+        />
       ) : (item.type === 'coffee_table' || item.type === 'dining_table') &&
         item.variant === 'oval' ? (
         <ellipse
@@ -1638,6 +1793,8 @@ const Furniture2DShape: React.FC<{
               ? 4
               : item.type === 'laundry_bin'
               ? 4.5
+              : item.type === 'vanity' && item.variant === 'trifold_walnut'
+              ? hd
               : item.type === 'custom_block' && item.variant === 'arch'
               ? Math.min(hw, hd) * 0.45
               : 1.5
@@ -1662,11 +1819,38 @@ const Furniture2DShape: React.FC<{
             stroke="#334155"
             strokeWidth={0.6}
           />
+          {item.variant === 'integrated_wing' && (
+            <>
+              {/* Left & Right Curved Attached Side Tables */}
+              <rect
+                x={-hw + 0.6}
+                y={-hd + 4.5}
+                width={hw - 29}
+                height={18}
+                rx={6}
+                fill={item.frameColor || '#6f3e24'}
+                fillOpacity={0.28}
+                stroke="#334155"
+                strokeWidth={0.55}
+              />
+              <rect
+                x={28.4}
+                y={-hd + 4.5}
+                width={hw - 29}
+                height={18}
+                rx={6}
+                fill={item.frameColor || '#6f3e24'}
+                fillOpacity={0.28}
+                stroke="#334155"
+                strokeWidth={0.55}
+              />
+            </>
+          )}
           {/* Pillows (Pillow Color) */}
           <rect
-            x={-hw + 3}
+            x={item.variant === 'integrated_wing' ? -24 : -hw + 3}
             y={-hd + 5.2}
-            width={item.width / 2 - 4.5}
+            width={item.variant === 'integrated_wing' ? 22.5 : item.width / 2 - 4.5}
             height={11.5}
             rx={2}
             fill={item.pillowColor || '#ffffff'}
@@ -1676,33 +1860,54 @@ const Furniture2DShape: React.FC<{
           <rect
             x={1.5}
             y={-hd + 5.2}
-            width={item.width / 2 - 4.5}
+            width={item.variant === 'integrated_wing' ? 22.5 : item.width / 2 - 4.5}
             height={11.5}
             rx={2}
             fill={item.pillowColor || '#ffffff'}
             stroke="#334155"
             strokeWidth={0.6}
           />
-          {/* Duvet Blanket (Duvet Color or custom image) */}
+          {/* Duvet Blanket */}
           <rect
-            x={-hw + 0.8}
+            x={item.variant === 'integrated_wing' ? -27 : -hw + 0.8}
             y={-hd + 20}
-            width={item.width - 1.6}
-            height={item.depth - 20.8}
+            width={item.variant === 'integrated_wing' ? 54 : item.width - 1.6}
+            height={item.depth - 21.5}
             rx={1.2}
             fill={item.customImage ? `url(#${patternId})` : item.color}
             fillOpacity={item.customImage ? 1 : 0.88}
             stroke="#475569"
             strokeWidth={0.5}
           />
-          <line
-            x1={-hw + 1.5}
-            y1={-hd + 25}
-            x2={hw - 1.5}
-            y2={-hd + 25}
-            stroke="rgba(255,255,255,0.55)"
-            strokeWidth={0.7}
-          />
+          {/* Throw Blanket Band */}
+          {item.showAccents !== false && (
+            <rect
+              x={item.variant === 'integrated_wing' ? -27 : -hw + 0.8}
+              y={hd - 17}
+              width={item.variant === 'integrated_wing' ? 54 : item.width - 1.6}
+              height={13}
+              rx={0.8}
+              fill={item.secondaryColor || '#e2e8f0'}
+              fillOpacity={0.92}
+              stroke="#475569"
+              strokeWidth={0.45}
+            />
+          )}
+        </g>
+      )}
+
+      {item.type === 'tv' && (
+        <g>
+          <rect x={-hw + 1} y={-1.1} width={item.width - 2} height={2.2} rx={0.6} fill="#0f172a" />
+          <line x1={-hw + 3} y1={1.2} x2={hw - 3} y2={1.2} stroke="#38bdf8" strokeWidth={0.65} />
+        </g>
+      )}
+
+      {item.type === 'speaker' && (
+        <g>
+          <circle cx={0} cy={0} r={Math.min(hw, hd) * 0.48} fill="#1e293b" stroke="#64748b" strokeWidth={0.5} />
+          <circle cx={0} cy={0} r={Math.min(hw, hd) * 0.2} fill="#d4a373" />
+          <line x1={0} y1={0} x2={0} y2={hd + 2} stroke="#10b981" strokeWidth={0.7} />
         </g>
       )}
 

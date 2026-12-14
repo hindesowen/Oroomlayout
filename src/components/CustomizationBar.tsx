@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FurnitureItem, Opening, OverheadLabel, RoomState, Wall } from '../types/room';
 import { AnalysisResult } from '../engine/analyzer';
+import { computeSurround51Plan } from '../engine/surround51';
 import { FURNITURE_CATALOG } from '../data/catalog';
 import { ScrubNumberInput } from './ScrubNumberInput';
 import {
@@ -46,8 +47,22 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
   bed: [
     { id: 'standard', label: 'Standard' },
     { id: 'bunk', label: 'Bunk Bed' },
+    { id: 'integrated_wing', label: 'Platform + Sides' },
+  ],
+  vanity: [
+    { id: 'standard', label: 'Standard' },
+    { id: 'trifold_walnut', label: 'Tri-Fold Walnut' },
+  ],
+  desk: [
+    { id: 'standard', label: 'Standard' },
+    { id: 'clean_walnut', label: 'Walnut Fluted' },
+  ],
+  dresser: [
+    { id: 'standard', label: '3-Drawer' },
+    { id: 'walnut_6drawer', label: '6-Drw Walnut' },
   ],
   coffee_table: [
+    { id: 'kidney', label: 'Kidney' },
     { id: 'rect', label: 'Rect' },
     { id: 'round', label: 'Round' },
     { id: 'oval', label: 'Oval' },
@@ -82,8 +97,18 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
     { id: 'wedge', label: 'Wedge' },
   ],
   tv_console: [
-    { id: 'standing_tv', label: 'With TV' },
     { id: 'console_only', label: 'Console Only' },
+    { id: 'standing_tv', label: 'With TV' },
+  ],
+  tv: [
+    { id: 'wall_mount', label: 'Wall Mount' },
+    { id: 'stand', label: 'On Stand' },
+  ],
+  speaker: [
+    { id: 'standard_bookshelf', label: 'Standard Horn' },
+    { id: 'vintage_large', label: 'Vintage Square' },
+    { id: 'center_channel', label: 'Center Channel' },
+    { id: 'subwoofer', label: 'Subwoofer' },
   ],
   bookshelf: [
     { id: 'empty', label: 'Blank' },
@@ -116,6 +141,7 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
     { id: 'island', label: 'Island' },
   ],
   chair: [
+    { id: 'dining', label: 'Dining' },
     { id: 'stool', label: 'Stool' },
     { id: 'task', label: 'Task' },
     { id: 'armchair', label: 'Armchair' },
@@ -320,37 +346,103 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           </div>
         )}
 
-        {/* TV Size Selector */}
-        {selectedFurniture.type === 'tv_console' && (
+        {/* TV Diagonal Screen Size Selector (Standalone TV & Console w/ TV) */}
+        {(selectedFurniture.type === 'tv' || selectedFurniture.type === 'tv_console') && (
           <div>
             <div className="sub-title" style={{ marginBottom: 4 }}>
-              TV Screen Size
+              TV Screen Diagonal (in)
             </div>
             <div className="chip-row">
-              {[32, 43, 55, 65, 75, 85].map((sz) => {
+              {[32, 43, 50, 55, 65, 75, 85].map((sz) => {
                 const isActive =
-                  selectedFurniture.variant !== 'console_only' &&
-                  (selectedFurniture.tvSize ?? 55) === sz;
+                  (selectedFurniture.type === 'tv' ||
+                    selectedFurniture.variant !== 'console_only') &&
+                  Math.round(selectedFurniture.tvSize ?? 55) === sz;
                 return (
                   <button
                     key={sz}
                     type="button"
                     className={`mini-chip ${isActive ? 'active' : ''}`}
-                    onClick={() =>
-                      onUpdateFurniture(selectedFurniture.id, {
-                        variant: 'standing_tv',
-                        tvSize: sz,
-                        width: Math.max(selectedFurniture.width, Math.round(sz * 0.92 + 8)),
-                      })
-                    }
+                    onClick={() => {
+                      if (selectedFurniture.type === 'tv') {
+                        onUpdateFurniture(selectedFurniture.id, {
+                          tvSize: sz,
+                          width: Number((sz * 0.8716).toFixed(1)),
+                          height: Number((sz * 0.4903).toFixed(1)),
+                          name: `${sz}" TV`,
+                        });
+                      } else {
+                        onUpdateFurniture(selectedFurniture.id, {
+                          variant: 'standing_tv',
+                          tvSize: sz,
+                          width: Math.max(selectedFurniture.width, Math.round(sz * 0.92 + 8)),
+                          height: Math.max(selectedFurniture.height, 40),
+                        });
+                      }
+                    }}
                   >
                     {sz}&quot;
                   </button>
                 );
               })}
             </div>
+            {selectedFurniture.type === 'tv' && (
+              <label style={{ marginTop: 6 }}>
+                Custom Diagonal (in)
+                <ScrubNumberInput
+                  min={19}
+                  max={120}
+                  step={1}
+                  value={selectedFurniture.tvSize ?? 55}
+                  onChange={(diag) =>
+                    onUpdateFurniture(selectedFurniture.id, {
+                      tvSize: diag,
+                      width: Number((diag * 0.8716).toFixed(1)),
+                      height: Number((diag * 0.4903).toFixed(1)),
+                    })
+                  }
+                />
+              </label>
+            )}
           </div>
         )}
+
+        {/* 5.1 Surround Acoustic Placement Helper */}
+        {selectedFurniture.type === 'speaker' && (() => {
+          const plan = computeSurround51Plan(room);
+          return (
+            <div className="custom-style-box">
+              <div className="sub-title" style={{ marginBottom: 4 }}>
+                5.1 Optimal Position Helper
+              </div>
+              <div className="chip-row">
+                {plan.targets.map((tgt) => {
+                  const isAssigned = tgt.assignedSpeakerId === selectedFurniture.id;
+                  return (
+                    <button
+                      key={tgt.role}
+                      type="button"
+                      className={`mini-chip ${isAssigned ? 'active' : ''}`}
+                      title={`Snap & aim speaker toward ${plan.listener.label}`}
+                      onClick={() =>
+                        onUpdateFurniture(selectedFurniture.id, {
+                          x: tgt.x,
+                          y: tgt.y,
+                          rotation: tgt.facingDeg,
+                        })
+                      }
+                    >
+                      Snap {tgt.role} ({tgt.angleOffsetDeg > 0 ? `+${tgt.angleOffsetDeg}` : tgt.angleOffsetDeg}°)
+                    </button>
+                  );
+                })}
+              </div>
+              <small style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                Sweet spot anchored to {plan.listener.label}. Move your couch, TV, or speakers — 2D guide lines update live!
+              </small>
+            </div>
+          );
+        })()}
 
         {/* Size Presets (hide when presets duplicate shape morph buttons) */}
         {cat?.presets &&
@@ -451,6 +543,8 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         {(selectedFurniture.type === 'clothes_shelf' ||
           selectedFurniture.type === 'empty_wall_shelf' ||
           selectedFurniture.type === 'custom_block' ||
+          selectedFurniture.type === 'tv' ||
+          selectedFurniture.type === 'speaker' ||
           selectedFurniture.type === 'ceiling_light' ||
           selectedFurniture.type === 'pendant_light' ||
           selectedFurniture.type === 'hanging_lantern' ||
@@ -561,41 +655,55 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           </div>
         )}
 
-        {/* Colors & Custom Image Upload */}
+        {/* Colors, Wood Grain Finish & Custom Image Upload */}
         <div className="custom-style-box">
           {selectedFurniture.type === 'bed' ? (
-            <div className="inline-3">
-              <div className="color-row">
-                <span>Bed Frame</span>
-                <input
-                  type="color"
-                  value={selectedFurniture.frameColor || '#475569'}
-                  onChange={(e) =>
-                    onUpdateFurniture(selectedFurniture.id, { frameColor: e.target.value })
-                  }
-                />
+            <>
+              <div className="inline-2">
+                <div className="color-row">
+                  <span>Bed Frame</span>
+                  <input
+                    type="color"
+                    value={selectedFurniture.frameColor || '#475569'}
+                    onChange={(e) =>
+                      onUpdateFurniture(selectedFurniture.id, { frameColor: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="color-row">
+                  <span>Duvet</span>
+                  <input
+                    type="color"
+                    value={selectedFurniture.color || '#64748b'}
+                    onChange={(e) =>
+                      onUpdateFurniture(selectedFurniture.id, { color: e.target.value })
+                    }
+                  />
+                </div>
               </div>
-              <div className="color-row">
-                <span>Duvet</span>
-                <input
-                  type="color"
-                  value={selectedFurniture.color || '#64748b'}
-                  onChange={(e) =>
-                    onUpdateFurniture(selectedFurniture.id, { color: e.target.value })
-                  }
-                />
+              <div className="inline-2">
+                <div className="color-row">
+                  <span>Pillows</span>
+                  <input
+                    type="color"
+                    value={selectedFurniture.pillowColor || '#f8fafc'}
+                    onChange={(e) =>
+                      onUpdateFurniture(selectedFurniture.id, { pillowColor: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="color-row">
+                  <span>Throw Blanket</span>
+                  <input
+                    type="color"
+                    value={selectedFurniture.secondaryColor || '#e2e8f0'}
+                    onChange={(e) =>
+                      onUpdateFurniture(selectedFurniture.id, { secondaryColor: e.target.value })
+                    }
+                  />
+                </div>
               </div>
-              <div className="color-row">
-                <span>Pillows</span>
-                <input
-                  type="color"
-                  value={selectedFurniture.pillowColor || '#f8fafc'}
-                  onChange={(e) =>
-                    onUpdateFurniture(selectedFurniture.id, { pillowColor: e.target.value })
-                  }
-                />
-              </div>
-            </div>
+            </>
           ) : (
             <div className="inline-2">
               <div className="color-row">
@@ -617,6 +725,40 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
                     onUpdateFurniture(selectedFurniture.id, { secondaryColor: e.target.value })
                   }
                 />
+              </div>
+            </div>
+          )}
+
+          {(selectedFurniture.type === 'bed' ||
+            selectedFurniture.type === 'tv_console' ||
+            selectedFurniture.type === 'dresser' ||
+            selectedFurniture.type === 'vanity' ||
+            selectedFurniture.type === 'desk' ||
+            selectedFurniture.type === 'coffee_table' ||
+            selectedFurniture.type === 'side_table' ||
+            selectedFurniture.type === 'dining_table' ||
+            selectedFurniture.type === 'bookshelf' ||
+            selectedFurniture.type === 'empty_wall_shelf' ||
+            selectedFurniture.type === 'floor_trim' ||
+            selectedFurniture.type === 'picture_frame' ||
+            selectedFurniture.type === 'speaker') && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Material Finish</span>
+              <div className="chip-row">
+                <button
+                  type="button"
+                  className={`mini-chip ${selectedFurniture.woodTexture !== false ? 'active' : ''}`}
+                  onClick={() => onUpdateFurniture(selectedFurniture.id, { woodTexture: true })}
+                >
+                  Wood Grain
+                </button>
+                <button
+                  type="button"
+                  className={`mini-chip ${selectedFurniture.woodTexture === false ? 'active' : ''}`}
+                  onClick={() => onUpdateFurniture(selectedFurniture.id, { woodTexture: false })}
+                >
+                  Solid Matte
+                </button>
               </div>
             </div>
           )}

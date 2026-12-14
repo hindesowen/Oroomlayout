@@ -14,6 +14,7 @@ interface AssetBrowserProps {
       height: number;
       elevation?: number;
       variant?: string;
+      tvSize?: number;
     }
   ) => void;
 }
@@ -68,10 +69,13 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ onAddFurniture }) =>
 
       <div className="asset-thumb-grid">
         {filtered.map((spec) => {
-          const thumbUrl = thumbnails[spec.type];
-          const isExp = expandedType === spec.type;
+          const thumbUrl =
+            thumbnails[`${spec.type}::variant::${spec.defaultVariant || 'default'}`] ||
+            thumbnails[spec.type];
+          const cardKey = `${spec.category}-${spec.type}-${spec.defaultVariant || spec.label}`;
+          const isExp = expandedType === cardKey;
           return (
-            <div key={spec.type} className="asset-thumb-card">
+            <div key={cardKey} className="asset-thumb-card">
               <button
                 type="button"
                 className="asset-thumb-main"
@@ -100,7 +104,7 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ onAddFurniture }) =>
                 <button
                   type="button"
                   className="asset-variants-toggle"
-                  onClick={() => setExpandedType(isExp ? null : spec.type)}
+                  onClick={() => setExpandedType(isExp ? null : cardKey)}
                 >
                   {isExp ? 'Hide shapes/sizes ▲' : `${spec.presets.length} shapes/sizes ▾`}
                 </button>

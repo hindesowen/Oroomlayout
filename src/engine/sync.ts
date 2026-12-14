@@ -44,8 +44,13 @@ export function stripHugeImagesForUrl(room: RoomState): { compact: RoomState; st
     return next;
   });
 
+  const floorplanRef =
+    room.floorplanRef && isDataImg(room.floorplanRef.url)
+      ? (strippedCount++, null)
+      : room.floorplanRef;
+
   return {
-    compact: { ...room, floorImage, walls, furniture },
+    compact: { ...room, floorImage, floorplanRef, walls, furniture },
     strippedCount,
   };
 }

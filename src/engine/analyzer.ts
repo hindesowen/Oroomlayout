@@ -146,7 +146,8 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
       item.type === 'floor_trim' ||
       item.type === 'curtains' ||
       item.type === 'picture_frame' ||
-      item.type === 'string_lights'
+      item.type === 'string_lights' ||
+      (item.type === 'tv' && (item.elevation ?? 0) >= 24)
     ) {
       continue;
     }

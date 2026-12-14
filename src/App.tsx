@@ -3,6 +3,7 @@ import {
   AtmosphereSettings,
   DiagnosticNote,
   FeatureNote,
+  FloorplanReference,
   FurnitureCatalogItem,
   FurnitureItem,
   MeasureMark,
@@ -492,6 +493,10 @@ export function App() {
     [commitRoom]
   );
 
+  const handleUpdateFloorplanRef = useCallback((floorplanRef: FloorplanReference | null) => {
+    setRoom((prev) => ({ ...prev, floorplanRef }));
+  }, []);
+
   const handleAddFurniture = useCallback(
     (
       spec: FurnitureCatalogItem,
@@ -502,6 +507,7 @@ export function App() {
         height: number;
         elevation?: number;
         variant?: string;
+        tvSize?: number;
       }
     ) => {
       let cx = 60;
@@ -539,9 +545,10 @@ export function App() {
         secondaryColor: spec.defaultSecondaryColor,
         frameColor: spec.defaultFrameColor,
         pillowColor: spec.defaultPillowColor,
-        tvSize: spec.defaultTvSize,
+        tvSize: preset?.tvSize ?? spec.defaultTvSize,
+        woodTexture: spec.defaultWoodTexture,
         variant,
-        showAccents: true,
+        showAccents: spec.type === 'dining_table' ? false : true,
         lightEnabled: spec.defaultLightEnabled,
         lightIntensity: spec.defaultLightIntensity,
         lightColor: spec.defaultLightColor,
@@ -1092,6 +1099,7 @@ export function App() {
               onQuickRectRoom={handleQuickRectRoom}
               scanRef={scanRef}
               onChangeScanRef={setScanRef}
+              onUpdateFloorplanRef={handleUpdateFloorplanRef}
             />
           </DraggableWindow>
         )}
@@ -1236,6 +1244,7 @@ export function App() {
                       onQuickRectRoom={handleQuickRectRoom}
                       scanRef={scanRef}
                       onChangeScanRef={setScanRef}
+                      onUpdateFloorplanRef={handleUpdateFloorplanRef}
                     />
                   )}
                   {mobileSheet === 'inspector' && (
