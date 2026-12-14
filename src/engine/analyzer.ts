@@ -532,7 +532,7 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
         });
       } else {
         notes.push({
-          id: `fs-bed-command-good-${bed.id}`,
+          id: `fs-bed-command-good-${bed.id}-${door.opening.id}`,
           category: 'feng_shui',
           severity: 'good',
           title: 'Feng Shui: Bed in Command Position',

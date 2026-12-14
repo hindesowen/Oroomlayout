@@ -28,7 +28,6 @@ import {
   Vec2,
 } from '../engine/geometry';
 import { AnalysisResult } from '../engine/analyzer';
-import { computeSurround51Plan } from '../engine/surround51';
 import { Maximize2, Ruler, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface Canvas2DProps {
@@ -605,18 +604,6 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   }, [drag, onDragStateChange]);
 
   const floorPolygons = useMemo(() => extractRoomPolygons(room.walls), [room.walls]);
-
-  // Show live 5.1 surround placement overlay whenever a speaker is selected, hovered, or dragged
-  const speakerOverlayActive = useMemo(() => {
-    const checkId = drag.type === 'furniture' ? drag.id : selectedKind === 'furniture' ? selectedId : hoveredItemId;
-    if (!checkId) return false;
-    return room.furniture.some((f) => f.id === checkId && f.type === 'speaker');
-  }, [drag, selectedId, selectedKind, hoveredItemId, room.furniture]);
-
-  const surroundPlan = useMemo(
-    () => (speakerOverlayActive ? computeSurround51Plan(room) : null),
-    [speakerOverlayActive, room]
-  );
 
   // ONLY show clearance lines & red error highlights when hovering over an object (or actively dragging it)!
   const activeHoverTargetId =
@@ -1613,122 +1600,6 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             );
           })}
 
-          {/* Interactive 5.1 Surround Sound Acoustic Guide Overlay */}
-          {surroundPlan && (
-            <g style={{ pointerEvents: 'none' }}>
-              <circle
-                cx={surroundPlan.listener.x}
-                cy={surroundPlan.listener.y}
-                r={surroundPlan.ringRadius}
-                fill="none"
-                stroke="#10b981"
-                strokeWidth={0.6}
-                strokeDasharray="3 2"
-                strokeOpacity={0.55}
-              />
-              {/* Sweet spot listener marker */}
-              <circle
-                cx={surroundPlan.listener.x}
-                cy={surroundPlan.listener.y}
-                r={4.2}
-                fill="#065f46"
-                stroke="#34d399"
-                strokeWidth={0.9}
-              />
-              <text
-                x={surroundPlan.listener.x}
-                y={surroundPlan.listener.y + 0.3}
-                fill="#ffffff"
-                fontSize={3.6}
-                fontWeight={700}
-                textAnchor="middle"
-                dominantBaseline="central"
-              >
-                EAR
-              </text>
-
-              {surroundPlan.targets.map((tgt) => {
-                const radFace = ((tgt.facingDeg + 90) * Math.PI) / 180;
-                const matchedSpk = tgt.assignedSpeakerId
-                  ? room.furniture.find((f) => f.id === tgt.assignedSpeakerId)
-                  : null;
-                const isThisSelected =
-                  selectedKind === 'furniture' && selectedId && tgt.assignedSpeakerId === selectedId;
-                const isClose = tgt.distanceError !== undefined && tgt.distanceError <= 6;
-
-                return (
-                  <g key={`s51-${tgt.role}`}>
-                    {/* Acoustic sightline from sweet spot */}
-                    <line
-                      x1={surroundPlan.listener.x}
-                      y1={surroundPlan.listener.y}
-                      x2={tgt.x}
-                      y2={tgt.y}
-                      stroke="#10b981"
-                      strokeWidth={0.55}
-                      strokeDasharray="2 1.8"
-                      strokeOpacity={0.65}
-                    />
-                    {/* Connecting placement guide from existing speaker to optimal coordinate */}
-                    {matchedSpk && (
-                      <>
-                        <line
-                          x1={matchedSpk.x}
-                          y1={matchedSpk.y}
-                          x2={tgt.x}
-                          y2={tgt.y}
-                          stroke={isClose ? '#16a34a' : isThisSelected ? '#0a84ff' : '#f59e0b'}
-                          strokeWidth={isThisSelected ? 1.15 : 0.8}
-                          strokeDasharray="2.2 1.4"
-                        />
-                        {tgt.distanceError !== undefined && tgt.distanceError > 2 && (
-                          <text
-                            x={(matchedSpk.x + tgt.x) / 2}
-                            y={(matchedSpk.y + tgt.y) / 2 - 2.5}
-                            fill={isThisSelected ? '#0a84ff' : '#b45309'}
-                            fontSize={3.2}
-                            fontWeight={700}
-                            textAnchor="middle"
-                          >
-                            {Math.round(tgt.distanceError)}&quot; to {tgt.role}
-                          </text>
-                        )}
-                      </>
-                    )}
-                    {/* Optimal target node */}
-                    <circle
-                      cx={tgt.x}
-                      cy={tgt.y}
-                      r={4.4}
-                      fill={matchedSpk && isClose ? '#16a34a' : 'rgba(16, 185, 129, 0.2)'}
-                      stroke="#10b981"
-                      strokeWidth={0.9}
-                    />
-                    <line
-                      x1={tgt.x}
-                      y1={tgt.y}
-                      x2={tgt.x + Math.cos(radFace) * 6.5}
-                      y2={tgt.y + Math.sin(radFace) * 6.5}
-                      stroke="#10b981"
-                      strokeWidth={0.8}
-                    />
-                    <text
-                      x={tgt.x}
-                      y={tgt.y + 0.3}
-                      fill={matchedSpk && isClose ? '#ffffff' : '#065f46'}
-                      fontSize={3.2}
-                      fontWeight={700}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                    >
-                      {tgt.role}
-                    </text>
-                  </g>
-                );
-              })}
-            </g>
-          )}
-
           {/* Wall Drawing Draft Line */}
           {tool === 'draw_wall' && wallDraftStart && draftEndPoint && (
             <g style={{ pointerEvents: 'none' }}>
@@ -1819,7 +1690,7 @@ const Furniture2DShape: React.FC<{
     : '#ffffff';
 
   const strokeW = isSelected || isHovered || showError || showWarning ? 1.25 : 0.75;
-  const patternId = `custom-img-${item.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const patternId = `custom-img-${(item.id || 'item').replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   // Custom uploaded image pattern for sheets/rugs/surfaces in 2D too!
   const customImageDef = item.customImage ? (

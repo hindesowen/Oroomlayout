@@ -114,10 +114,18 @@ function arrayToRecord<T extends { id: string }>(
   return map;
 }
 
-function recordToArray<T>(rec: Record<string, T> | undefined): T[] {
+function recordEntries<T>(rec: Record<string, T> | undefined): Array<[string, Record<string, unknown>]> {
   if (!rec || typeof rec !== 'object') return [];
-  return Object.values(rec).filter(Boolean);
+  const entries: Array<[string, Record<string, unknown>]> = [];
+  for (const [key, val] of Object.entries(rec)) {
+    if (val && typeof val === 'object') {
+      entries.push([key, val as Record<string, unknown>]);
+    }
+  }
+  return entries;
 }
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 export function roomStateToFirebaseDoc(
   room: RoomState,
@@ -146,20 +154,113 @@ export function roomStateToFirebaseDoc(
 
 export function firebaseDocToRoomState(doc: FirebaseRoomDoc): RoomState {
   const meta = doc.meta || {};
+
+  const walls: Wall[] = [];
+  for (const [key, v] of recordEntries(doc.walls)) {
+    if (!isNum(v.x1) || !isNum(v.y1) || !isNum(v.x2) || !isNum(v.y2)) continue;
+    walls.push({
+      ...(v as unknown as Wall),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      height: isNum(v.height) ? v.height : 96,
+      thickness: isNum(v.thickness) ? v.thickness : 5,
+    });
+  }
+
+  const openings: Opening[] = [];
+  for (const [key, v] of recordEntries(doc.openings)) {
+    if (
+      typeof v.wallId !== 'string' ||
+      (v.type !== 'door' && v.type !== 'window') ||
+      !isNum(v.offset) ||
+      !isNum(v.width) ||
+      !isNum(v.height)
+    ) {
+      continue;
+    }
+    openings.push({
+      ...(v as unknown as Opening),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      sillHeight: isNum(v.sillHeight) ? v.sillHeight : 0,
+      swingSide: v.swingSide === -1 ? -1 : 1,
+      hingeSide: v.hingeSide === 'end' ? 'end' : 'start',
+    });
+  }
+
+  const furniture: FurnitureItem[] = [];
+  for (const [key, v] of recordEntries(doc.furniture)) {
+    if (
+      typeof v.type !== 'string' ||
+      !v.type ||
+      !isNum(v.x) ||
+      !isNum(v.y) ||
+      !isNum(v.width) ||
+      !isNum(v.depth)
+    ) {
+      continue;
+    }
+    furniture.push({
+      ...(v as unknown as FurnitureItem),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      name: typeof v.name === 'string' && v.name ? v.name : v.type,
+      height: isNum(v.height) ? v.height : 30,
+      rotation: isNum(v.rotation) ? v.rotation : 0,
+    });
+  }
+
+  const measurements: MeasureMark[] = [];
+  for (const [key, v] of recordEntries(doc.measurements)) {
+    if (!isNum(v.x1) || !isNum(v.y1) || !isNum(v.x2) || !isNum(v.y2)) continue;
+    measurements.push({
+      ...(v as unknown as MeasureMark),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+    });
+  }
+
+  const labels: OverheadLabel[] = [];
+  for (const [key, v] of recordEntries(doc.labels)) {
+    if (!isNum(v.x) || !isNum(v.y) || typeof v.text !== 'string') continue;
+    labels.push({
+      ...(v as unknown as OverheadLabel),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      fontSize: isNum(v.fontSize) ? v.fontSize : 12,
+      color: typeof v.color === 'string' && v.color ? v.color : '#1e293b',
+    });
+  }
+
+  const featureNotes: FeatureNote[] = [];
+  for (const [key, v] of recordEntries(doc.featureNotes)) {
+    if (typeof v.text !== 'string') continue;
+    featureNotes.push({
+      ...(v as unknown as FeatureNote),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      done: Boolean(v.done),
+      createdAt: isNum(v.createdAt) ? v.createdAt : 0,
+    });
+  }
+  featureNotes.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+
+  const groups: RoomGroup[] = [];
+  for (const [key, v] of recordEntries(doc.groups)) {
+    if (typeof v.name !== 'string') continue;
+    groups.push({
+      ...(v as unknown as RoomGroup),
+      id: typeof v.id === 'string' && v.id ? v.id : key,
+      color: typeof v.color === 'string' && v.color ? v.color : '#0a84ff',
+    });
+  }
+
   return {
     name: meta.name || 'Shared Room',
     floorColor: meta.floorColor,
     floorImage: meta.floorImage,
     floorplanRef: meta.floorplanRef ?? null,
-    walls: recordToArray(doc.walls),
-    openings: recordToArray(doc.openings),
-    furniture: recordToArray(doc.furniture),
-    measurements: recordToArray(doc.measurements),
-    labels: recordToArray(doc.labels),
-    featureNotes: recordToArray(doc.featureNotes).sort(
-      (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
-    ),
-    groups: recordToArray(doc.groups),
+    walls,
+    openings,
+    furniture,
+    measurements,
+    labels,
+    featureNotes,
+    groups,
   };
 }
 

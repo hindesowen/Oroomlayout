@@ -231,6 +231,24 @@ export function App() {
     }
   }, [room]);
 
+  const entityStillExists = (collection: CollectionKey, id: string): boolean => {
+    const cur = roomLatestRef.current;
+    const arr = (cur[collection] as Array<{ id: string }> | undefined) ?? [];
+    return arr.some((item) => item.id === id);
+  };
+
+  const deleteAndCancelPatch = useCallback((collection: CollectionKey, id: string) => {
+    const key = `${collection}:${id}`;
+    const slot = throttleMapRef.current.get(key);
+    if (slot) {
+      if (slot.timer) clearTimeout(slot.timer);
+      slot.pendingPatch = {};
+      throttleMapRef.current.delete(key);
+    }
+    recentWriteUntilRef.current.delete(key);
+    deleteEntityFromFirebase(roomIdRef.current, collection, id).catch(() => {});
+  }, []);
+
   // Helper: schedule throttled (75ms) per-entity update() in Firebase RTDB
   const scheduleEntityPatch = useCallback(
     (collection: CollectionKey, id: string, patch: Record<string, unknown>) => {
@@ -252,6 +270,7 @@ export function App() {
         slot.pendingPatch = {};
         slot.lastSent = Date.now();
         slot.timer = null;
+        if (!entityStillExists(collection, id)) return;
         recentWriteUntilRef.current.set(key, Date.now() + 900);
         patchEntityInFirebase(
           roomIdRef.current,
@@ -292,6 +311,7 @@ export function App() {
         const toSend = slot.pendingPatch;
         slot.pendingPatch = {};
         slot.lastSent = Date.now();
+        if (!entityStillExists(collection, id)) return;
         recentWriteUntilRef.current.set(key, Date.now() + 900);
         patchEntityInFirebase(
           roomIdRef.current,
@@ -676,7 +696,7 @@ export function App() {
         ...prev,
         measurements: (prev.measurements ?? []).filter((m) => m.id !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'measurements', id).catch(() => {});
+      deleteAndCancelPatch('measurements', id);
     },
     [commitRoom]
   );
@@ -684,7 +704,7 @@ export function App() {
   const handleClearMeasurements = useCallback(() => {
     const ids = (roomLatestRef.current.measurements ?? []).map((m) => m.id);
     commitRoom((prev) => ({ ...prev, measurements: [] }));
-    ids.forEach((id) => deleteEntityFromFirebase(roomIdRef.current, 'measurements', id).catch(() => {}));
+    ids.forEach((id) => deleteAndCancelPatch('measurements', id));
   }, [commitRoom]);
 
   const handleAddLabel = useCallback(
@@ -725,7 +745,7 @@ export function App() {
         ...prev,
         labels: (prev.labels ?? []).filter((l) => l.id !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'labels', id).catch(() => {});
+      deleteAndCancelPatch('labels', id);
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -773,7 +793,7 @@ export function App() {
         ...prev,
         featureNotes: (prev.featureNotes ?? []).filter((n) => n.id !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'featureNotes', id).catch(() => {});
+      deleteAndCancelPatch('featureNotes', id);
     },
     [commitRoom]
   );
@@ -961,7 +981,7 @@ export function App() {
         ),
       }));
       if (focusedGroupId === groupId) setFocusedGroupId(null);
-      deleteEntityFromFirebase(roomIdRef.current, 'groups', groupId).catch(() => {});
+      deleteAndCancelPatch('groups', groupId);
       affectedWalls.forEach((w) =>
         scheduleEntityPatch('walls', w.id, { groupIds: stripGroup(w.groupIds) ?? [] })
       );
@@ -1019,7 +1039,7 @@ export function App() {
         ...prev,
         furniture: prev.furniture.filter((f) => f.id !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'furniture', id).catch(() => {});
+      deleteAndCancelPatch('furniture', id);
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -1055,10 +1075,8 @@ export function App() {
         walls: prev.walls.filter((w) => w.id !== id),
         openings: prev.openings.filter((o) => o.wallId !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'walls', id).catch(() => {});
-      orphanOps.forEach((op) =>
-        deleteEntityFromFirebase(roomIdRef.current, 'openings', op.id).catch(() => {})
-      );
+      deleteAndCancelPatch('walls', id);
+      orphanOps.forEach((op) => deleteAndCancelPatch('openings', op.id));
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -1073,7 +1091,7 @@ export function App() {
         ...prev,
         openings: prev.openings.filter((o) => o.id !== id),
       }));
-      deleteEntityFromFirebase(roomIdRef.current, 'openings', id).catch(() => {});
+      deleteAndCancelPatch('openings', id);
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);

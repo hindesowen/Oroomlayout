@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { FurnitureItem, Opening, OverheadLabel, RoomState, Wall } from '../types/room';
 import { AnalysisResult } from '../engine/analyzer';
-import { computeSurround51Plan } from '../engine/surround51';
 import { FURNITURE_CATALOG } from '../data/catalog';
 import { compressAndReadImage } from '../engine/imageCompress';
 import { ScrubNumberInput } from './ScrubNumberInput';
@@ -410,42 +409,32 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           </div>
         )}
 
-        {/* 5.1 Surround Acoustic Placement Helper */}
-        {selectedFurniture.type === 'speaker' && (() => {
-          const plan = computeSurround51Plan(room);
-          return (
-            <div className="custom-style-box">
-              <div className="sub-title" style={{ marginBottom: 4 }}>
-                5.1 Optimal Position Helper
-              </div>
-              <div className="chip-row">
-                {plan.targets.map((tgt) => {
-                  const isAssigned = tgt.assignedSpeakerId === selectedFurniture.id;
-                  return (
-                    <button
-                      key={tgt.role}
-                      type="button"
-                      className={`mini-chip ${isAssigned ? 'active' : ''}`}
-                      title={`Snap & aim speaker toward ${plan.listener.label}`}
-                      onClick={() =>
-                        onUpdateFurniture(selectedFurniture.id, {
-                          x: tgt.x,
-                          y: tgt.y,
-                          rotation: tgt.facingDeg,
-                        })
-                      }
-                    >
-                      Snap {tgt.role} ({tgt.angleOffsetDeg > 0 ? `+${tgt.angleOffsetDeg}` : tgt.angleOffsetDeg}°)
-                    </button>
-                  );
-                })}
-              </div>
-              <small style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
-                Sweet spot anchored to {plan.listener.label}. Move your couch, TV, or speakers — 2D guide lines update live!
-              </small>
+        {/* Standalone speaker surface placement presets */}
+        {selectedFurniture.type === 'speaker' && (
+          <div className="custom-style-box">
+            <div className="sub-title" style={{ marginBottom: 4 }}>
+              Surface Placement Height
             </div>
-          );
-        })()}
+            <div className="chip-row">
+              {[
+                { label: 'Floor (0")', el: 0 },
+                { label: 'Console (24")', el: 24 },
+                { label: 'Desk (30")', el: 30 },
+                { label: 'Wall Shelf (54")', el: 54 },
+                { label: 'High Shelf (72")', el: 72 },
+              ].map((opt) => (
+                <button
+                  key={opt.el}
+                  type="button"
+                  className={`mini-chip ${(selectedFurniture.elevation ?? 0) === opt.el ? 'active' : ''}`}
+                  onClick={() => onUpdateFurniture(selectedFurniture.id, { elevation: opt.el })}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Size Presets (hide when presets duplicate shape morph buttons) */}
         {cat?.presets &&
