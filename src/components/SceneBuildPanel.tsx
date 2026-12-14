@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
 import { DOOR_PRESETS, ROOM_PRESETS, WINDOW_PRESETS } from '../data/catalog';
-import { RoomState, ToolMode } from '../types/room';
+import { RoomState, ScanReference, ToolMode } from '../types/room';
 import { formatFeetInches, getWallLength } from '../engine/geometry';
+import { ScrubNumberInput } from './ScrubNumberInput';
 import {
   DoorOpen,
+  Eye,
+  EyeOff,
   Grid2X2,
   MousePointer,
   PenTool,
   Ruler,
   Search,
+  Trash2,
+  Type,
+  Upload,
 } from 'lucide-react';
 
 interface SceneBuildPanelProps {
@@ -30,9 +36,11 @@ interface SceneBuildPanelProps {
     sillHeight: number;
   }) => void;
   selectedId: string | null;
-  onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | null) => void;
+  onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | 'label' | null) => void;
   onLoadPreset: (presetId: string) => void;
   onQuickRectRoom: (widthIn: number, depthIn: number, heightIn: number) => void;
+  scanRef: ScanReference | null;
+  onChangeScanRef: (scan: ScanReference | null) => void;
 }
 
 export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
@@ -47,6 +55,8 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
   onSelect,
   onLoadPreset,
   onQuickRectRoom,
+  scanRef,
+  onChangeScanRef,
 }) => {
   const [sceneQuery, setSceneQuery] = useState('');
   const [rectW, setRectW] = useState(120);
@@ -104,27 +114,34 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
         </button>
       </div>
 
-      <button
-        type="button"
-        className={`tool-btn ${tool === 'measure' ? 'active' : ''}`}
-        style={{ width: '100%', marginTop: 6, justifyContent: 'center' }}
-        onClick={() => onSetTool(tool === 'measure' ? 'select' : 'measure')}
-      >
-        <Ruler size={14} /> <span>Measure Tool (Leave Markings)</span>
-      </button>
+      <div className="tool-grid" style={{ gridTemplateColumns: '1fr 1fr', marginTop: 6 }}>
+        <button
+          type="button"
+          className={`tool-btn ${tool === 'measure' ? 'active' : ''}`}
+          onClick={() => onSetTool(tool === 'measure' ? 'select' : 'measure')}
+        >
+          <Ruler size={14} /> <span>Measure</span>
+        </button>
+        <button
+          type="button"
+          className={`tool-btn ${tool === 'add_text' ? 'active' : ''}`}
+          onClick={() => onSetTool(tool === 'add_text' ? 'select' : 'add_text')}
+        >
+          <Type size={14} /> <span>Text Label</span>
+        </button>
+      </div>
 
       {/* Contextual tool config */}
       {tool === 'draw_wall' && (
         <div className="sub-config-box">
           <label>
             Wall Height (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={36}
               max={168}
               step={6}
               value={defaultWallHeight}
-              onChange={(e) => onChangeDefaultWallHeight(Math.max(36, Number(e.target.value) || 96))}
+              onChange={(val) => onChangeDefaultWallHeight(val)}
             />
           </label>
         </div>
@@ -155,31 +172,25 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
           <div className="inline-2">
             <label>
               W (in)
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={20}
                 max={72}
+                step={1}
                 value={pendingOpeningConfig.width}
-                onChange={(e) =>
-                  onChangePendingOpening({
-                    ...pendingOpeningConfig,
-                    width: Math.max(18, Number(e.target.value) || 32),
-                  })
+                onChange={(width) =>
+                  onChangePendingOpening({ ...pendingOpeningConfig, width })
                 }
               />
             </label>
             <label>
               H (in)
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={60}
                 max={108}
+                step={1}
                 value={pendingOpeningConfig.height}
-                onChange={(e) =>
-                  onChangePendingOpening({
-                    ...pendingOpeningConfig,
-                    height: Math.max(60, Number(e.target.value) || 80),
-                  })
+                onChange={(height) =>
+                  onChangePendingOpening({ ...pendingOpeningConfig, height })
                 }
               />
             </label>
@@ -217,46 +228,37 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
           <div className="inline-3">
             <label>
               W
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={14}
                 max={120}
+                step={1}
                 value={pendingOpeningConfig.width}
-                onChange={(e) =>
-                  onChangePendingOpening({
-                    ...pendingOpeningConfig,
-                    width: Math.max(12, Number(e.target.value) || 36),
-                  })
+                onChange={(width) =>
+                  onChangePendingOpening({ ...pendingOpeningConfig, width })
                 }
               />
             </label>
             <label>
               H
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={14}
                 max={96}
+                step={1}
                 value={pendingOpeningConfig.height}
-                onChange={(e) =>
-                  onChangePendingOpening({
-                    ...pendingOpeningConfig,
-                    height: Math.max(12, Number(e.target.value) || 48),
-                  })
+                onChange={(height) =>
+                  onChangePendingOpening({ ...pendingOpeningConfig, height })
                 }
               />
             </label>
             <label>
               Sill
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={0}
                 max={72}
+                step={1}
                 value={pendingOpeningConfig.sillHeight}
-                onChange={(e) =>
-                  onChangePendingOpening({
-                    ...pendingOpeningConfig,
-                    sillHeight: Math.max(0, Number(e.target.value) || 0),
-                  })
+                onChange={(sillHeight) =>
+                  onChangePendingOpening({ ...pendingOpeningConfig, sillHeight })
                 }
               />
             </label>
@@ -271,24 +273,22 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
           <div className="inline-2">
             <label>
               Width (in)
-              <input
-                type="number"
-                min={60}
+              <ScrubNumberInput
+                min={48}
                 max={480}
                 step={6}
                 value={rectW}
-                onChange={(e) => setRectW(Math.max(48, Number(e.target.value) || 120))}
+                onChange={(val) => setRectW(val)}
               />
             </label>
             <label>
               Depth (in)
-              <input
-                type="number"
-                min={60}
+              <ScrubNumberInput
+                min={48}
                 max={480}
                 step={6}
                 value={rectD}
-                onChange={(e) => setRectD(Math.max(48, Number(e.target.value) || 168))}
+                onChange={(val) => setRectD(val)}
               />
             </label>
           </div>
@@ -313,6 +313,159 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
               </button>
             ))}
           </div>
+        </div>
+      </details>
+
+      {/* 3D Apartment Scan Reference Import */}
+      <details className="quick-room-details" style={{ marginTop: 6 }}>
+        <summary>3D Apartment Scan Reference</summary>
+        <div className="sub-config-box" style={{ marginTop: 6 }}>
+          <label className="upload-btn">
+            <Upload size={13} />
+            <span>{scanRef ? 'Replace .glb / .obj Scan' : 'Import .glb / .gltf / .obj Scan'}</span>
+            <input
+              type="file"
+              accept=".obj,.glb,.gltf"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                if (scanRef?.url?.startsWith('blob:')) {
+                  URL.revokeObjectURL(scanRef.url);
+                }
+                const ext = f.name.toLowerCase().endsWith('.obj') ? 'obj' : 'glb';
+                const url = URL.createObjectURL(f);
+                onChangeScanRef({
+                  name: f.name,
+                  format: ext,
+                  url,
+                  visible: true,
+                  unit: 'm',
+                  scaleMultiplier: 1,
+                  offsetX: 0,
+                  offsetY: 0,
+                  offsetZ: 0,
+                  rotationY: 0,
+                  opacity: 0.45,
+                });
+              }}
+            />
+          </label>
+
+          {scanRef && (
+            <>
+              <div className="scan-file-row">
+                <span className="scan-file-name" title={scanRef.name}>
+                  {scanRef.name}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={scanRef.visible ? 'Hide Scan' : 'Show Scan'}
+                  onClick={() => onChangeScanRef({ ...scanRef, visible: !scanRef.visible })}
+                >
+                  {scanRef.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn danger"
+                  title="Remove Scan"
+                  onClick={() => {
+                    if (scanRef.url.startsWith('blob:')) URL.revokeObjectURL(scanRef.url);
+                    onChangeScanRef(null);
+                  }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+
+              <div className="sub-title">Import Unit &amp; Scale</div>
+              <div className="chip-row">
+                {(['m', 'ft', 'cm', 'in'] as const).map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    className={`mini-chip ${scanRef.unit === u ? 'active' : ''}`}
+                    onClick={() => onChangeScanRef({ ...scanRef, unit: u })}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-2">
+                <label>
+                  Size Multiplier
+                  <ScrubNumberInput
+                    min={0.05}
+                    max={50}
+                    step={0.05}
+                    value={scanRef.scaleMultiplier}
+                    onChange={(scaleMultiplier) =>
+                      onChangeScanRef({ ...scanRef, scaleMultiplier })
+                    }
+                  />
+                </label>
+                <label>
+                  Rotate (°)
+                  <ScrubNumberInput
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={scanRef.rotationY}
+                    onChange={(rotationY) => onChangeScanRef({ ...scanRef, rotationY })}
+                  />
+                </label>
+              </div>
+
+              <div className="inline-3">
+                <label>
+                  Offset X
+                  <ScrubNumberInput
+                    min={-600}
+                    max={600}
+                    step={1}
+                    value={scanRef.offsetX}
+                    onChange={(offsetX) => onChangeScanRef({ ...scanRef, offsetX })}
+                  />
+                </label>
+                <label>
+                  Offset Y
+                  <ScrubNumberInput
+                    min={-200}
+                    max={200}
+                    step={1}
+                    value={scanRef.offsetY}
+                    onChange={(offsetY) => onChangeScanRef({ ...scanRef, offsetY })}
+                  />
+                </label>
+                <label>
+                  Offset Z
+                  <ScrubNumberInput
+                    min={-600}
+                    max={600}
+                    step={1}
+                    value={scanRef.offsetZ}
+                    onChange={(offsetZ) => onChangeScanRef({ ...scanRef, offsetZ })}
+                  />
+                </label>
+              </div>
+
+              <label>
+                Opacity ({Math.round(scanRef.opacity * 100)}%)
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={scanRef.opacity}
+                  onChange={(e) =>
+                    onChangeScanRef({ ...scanRef, opacity: Number(e.target.value) })
+                  }
+                />
+              </label>
+            </>
+          )}
         </div>
       </details>
 
@@ -384,6 +537,24 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
                 </span>
               </button>
             ))}
+          {(room.labels ?? []).length > 0 && (
+            <>
+              <div className="scene-group-title" style={{ marginTop: 8 }}>
+                LABELS ({(room.labels ?? []).length})
+              </div>
+              {(room.labels ?? []).map((lbl) => (
+                <button
+                  key={lbl.id}
+                  type="button"
+                  className={`scene-row ${selectedId === lbl.id ? 'active' : ''}`}
+                  onClick={() => onSelect(lbl.id, 'label')}
+                >
+                  <span className="scene-dot" style={{ background: lbl.color || '#0a84ff' }} />
+                  <span className="scene-name">{lbl.text}</span>
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
     </div>

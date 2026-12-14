@@ -100,7 +100,16 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
     for (let j = i + 1; j < room.furniture.length; j++) {
       const a = room.furniture[i];
       const b = room.furniture[j];
-      if (a.type === 'rug' || b.type === 'rug') continue;
+      if (
+        a.type === 'rug' ||
+        b.type === 'rug' ||
+        a.type === 'floor_trim' ||
+        b.type === 'floor_trim' ||
+        a.type === 'curtains' ||
+        b.type === 'curtains'
+      ) {
+        continue;
+      }
       const aMinZ = a.elevation ?? 0;
       const aMaxZ = aMinZ + a.height;
       const bMinZ = b.elevation ?? 0;
@@ -133,6 +142,14 @@ export function analyzeRoom(room: RoomState): AnalysisResult {
 
   // 2. Wall intersections & outside room bounds
   for (const item of room.furniture) {
+    if (
+      item.type === 'floor_trim' ||
+      item.type === 'curtains' ||
+      item.type === 'picture_frame' ||
+      item.type === 'string_lights'
+    ) {
+      continue;
+    }
     const poly = getFurnitureCorners(item, 0.25);
     let hitsWall = false;
     for (const wall of room.walls) {

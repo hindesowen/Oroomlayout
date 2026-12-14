@@ -35,12 +35,20 @@ export type FurnitureType =
   | 'ceiling_light'
   | 'floor_lamp'
   | 'pendant_light'
+  | 'hanging_lantern'
+  | 'string_lights'
   | 'lone_light'
+  | 'picture_frame'
+  | 'books'
+  | 'curtains'
+  | 'monitor'
+  | 'floor_trim'
+  | 'radiator'
   | 'custom_block';
 
 export type OpeningType = 'door' | 'window';
 
-export type ToolMode = 'select' | 'draw_wall' | 'add_door' | 'add_window' | 'measure';
+export type ToolMode = 'select' | 'draw_wall' | 'add_door' | 'add_window' | 'measure' | 'add_text';
 
 export type ViewMode = 'split' | '2d' | '3d';
 
@@ -83,12 +91,46 @@ export interface FurnitureItem {
   rotation: number;
   color?: string;
   secondaryColor?: string;
+  frameColor?: string;
+  pillowColor?: string;
+  tvSize?: number; // diagonal inches for TV (32, 43, 55, 65, 75, 85)
   variant?: string;
-  customImage?: string; // data URL (sheets, rug, cushion, screen, etc.)
+  customImage?: string; // data URL (sheets, rug, cushion, screen, picture frame)
+  pipImage?: string; // secondary inset image for Picture-in-Picture frame
   showAccents?: boolean; // e.g., pillows/throw/books/chairs toggle
   lightEnabled?: boolean;
   lightIntensity?: number;
   lightColor?: string;
+}
+
+export interface OverheadLabel {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  fontSize: number;
+  color: string;
+}
+
+export interface FeatureNote {
+  id: string;
+  text: string;
+  done: boolean;
+  createdAt: number;
+}
+
+export interface ScanReference {
+  name: string;
+  format: 'obj' | 'glb';
+  url: string;
+  visible: boolean;
+  unit: 'm' | 'ft' | 'cm' | 'in';
+  scaleMultiplier: number;
+  offsetX: number; // inches
+  offsetY: number; // elevation inches
+  offsetZ: number; // inches
+  rotationY: number; // degrees
+  opacity: number; // 0.1..1
 }
 
 export interface MeasureMark {
@@ -115,6 +157,8 @@ export interface RoomState {
   openings: Opening[];
   furniture: FurnitureItem[];
   measurements?: MeasureMark[];
+  labels?: OverheadLabel[];
+  featureNotes?: FeatureNote[];
   floorColor?: string;
   floorImage?: string;
 }
@@ -130,6 +174,9 @@ export interface FurnitureCatalogItem {
   defaultElevation?: number;
   defaultColor: string;
   defaultSecondaryColor?: string;
+  defaultFrameColor?: string;
+  defaultPillowColor?: string;
+  defaultTvSize?: number;
   defaultVariant?: string;
   defaultLightEnabled?: boolean;
   defaultLightIntensity?: number;
@@ -142,6 +189,7 @@ export interface FurnitureCatalogItem {
     height: number;
     elevation?: number;
     variant?: string;
+    tvSize?: number;
   }>;
 }
 

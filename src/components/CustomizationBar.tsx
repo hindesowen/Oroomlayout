@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { FurnitureItem, Opening, RoomState, Wall } from '../types/room';
+import { FurnitureItem, Opening, OverheadLabel, RoomState, Wall } from '../types/room';
 import { AnalysisResult } from '../engine/analyzer';
 import { FURNITURE_CATALOG } from '../data/catalog';
+import { ScrubNumberInput } from './ScrubNumberInput';
 import {
   formatFeetInches,
   formatShortInches,
@@ -22,7 +23,7 @@ interface CustomizationBarProps {
   room: RoomState;
   analysis: AnalysisResult;
   selectedId: string | null;
-  selectedKind: 'furniture' | 'wall' | 'opening' | null;
+  selectedKind: 'furniture' | 'wall' | 'opening' | 'label' | null;
   onUpdateRoom: (patch: Partial<RoomState>) => void;
   onUpdateFurniture: (id: string, patch: Partial<FurnitureItem>) => void;
   onDeleteFurniture: (id: string) => void;
@@ -31,6 +32,8 @@ interface CustomizationBarProps {
   onDeleteWall: (id: string) => void;
   onUpdateOpening: (id: string, patch: Partial<Opening>) => void;
   onDeleteOpening: (id: string) => void;
+  onUpdateLabel: (id: string, patch: Partial<OverheadLabel>) => void;
+  onDeleteLabel: (id: string) => void;
 }
 
 const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
@@ -83,12 +86,29 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
     { id: 'console_only', label: 'Console Only' },
   ],
   bookshelf: [
-    { id: 'empty', label: 'Empty' },
+    { id: 'empty', label: 'Blank' },
     { id: 'styled', label: 'Styled' },
   ],
   empty_wall_shelf: [
-    { id: 'empty', label: 'Empty' },
+    { id: 'empty', label: 'Blank' },
     { id: 'styled', label: 'Styled' },
+  ],
+  picture_frame: [
+    { id: 'pip', label: 'PiP Dual' },
+    { id: 'single', label: 'Single Frame' },
+  ],
+  monitor: [
+    { id: 'single', label: '27" Display' },
+    { id: 'ultrawide', label: '34" Ultrawide' },
+    { id: 'dual', label: 'Dual Monitor' },
+  ],
+  curtains: [
+    { id: 'draped', label: 'Draped' },
+    { id: 'sheer', label: 'Sheer' },
+  ],
+  radiator: [
+    { id: 'classic', label: 'Classic Ribs' },
+    { id: 'modern', label: 'Modern Panel' },
   ],
   kitchen_counter: [
     { id: 'sink', label: 'Sink' },
@@ -133,6 +153,8 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
   onDeleteWall,
   onUpdateOpening,
   onDeleteOpening,
+  onUpdateLabel,
+  onDeleteLabel,
 }) => {
   const [showAllClearances, setShowAllClearances] = useState(false);
 
@@ -146,13 +168,17 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
     selectedKind === 'opening'
       ? room.openings.find((o) => o.id === selectedId) ?? null
       : null;
+  const selectedLabel =
+    selectedKind === 'label'
+      ? (room.labels ?? []).find((l) => l.id === selectedId) ?? null
+      : null;
 
   const selectedClearances = selectedFurniture
     ? analysis.clearancesByItem[selectedFurniture.id] ?? []
     : [];
 
   // Default Room Surface Customization when nothing is selected
-  if (!selectedFurniture && !selectedWall && !selectedOpening) {
+  if (!selectedFurniture && !selectedWall && !selectedOpening && !selectedLabel) {
     return (
       <div className="inspector-body">
         <div className="sub-title">Room Surface Customization</div>
@@ -213,11 +239,13 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
     const variants = VARIANT_OPTIONS[selectedFurniture.type];
     const imageLabel =
       selectedFurniture.type === 'bed'
-        ? 'Sheet / Duvet Image'
+        ? 'Duvet Image'
         : selectedFurniture.type === 'rug'
         ? 'Rug Pattern Image'
         : selectedFurniture.type === 'tv_console'
         ? 'TV Screen Image'
+        : selectedFurniture.type === 'picture_frame'
+        ? 'Main Frame Photo'
         : 'Custom Texture / Fabric';
 
     return (
@@ -277,12 +305,49 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
                         patch.depth = 36;
                       }
                     }
+                    if (selectedFurniture.type === 'monitor') {
+                      if (v.id === 'single') patch.width = 24;
+                      else if (v.id === 'ultrawide') patch.width = 34;
+                      else if (v.id === 'dual') patch.width = 48;
+                    }
                     onUpdateFurniture(selectedFurniture.id, patch);
                   }}
                 >
                   {v.label}
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* TV Size Selector */}
+        {selectedFurniture.type === 'tv_console' && (
+          <div>
+            <div className="sub-title" style={{ marginBottom: 4 }}>
+              TV Screen Size
+            </div>
+            <div className="chip-row">
+              {[32, 43, 55, 65, 75, 85].map((sz) => {
+                const isActive =
+                  selectedFurniture.variant !== 'console_only' &&
+                  (selectedFurniture.tvSize ?? 55) === sz;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    className={`mini-chip ${isActive ? 'active' : ''}`}
+                    onClick={() =>
+                      onUpdateFurniture(selectedFurniture.id, {
+                        variant: 'standing_tv',
+                        tvSize: sz,
+                        width: Math.max(selectedFurniture.width, Math.round(sz * 0.92 + 8)),
+                      })
+                    }
+                  >
+                    {sz}&quot;
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -330,47 +395,32 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         <div className="inline-3">
           <label>
             Width (in)
-            <input
-              type="number"
-              min={6}
+            <ScrubNumberInput
+              min={2}
               max={240}
               step={0.5}
               value={selectedFurniture.width}
-              onChange={(e) =>
-                onUpdateFurniture(selectedFurniture.id, {
-                  width: Math.max(6, Number(e.target.value) || 12),
-                })
-              }
+              onChange={(width) => onUpdateFurniture(selectedFurniture.id, { width })}
             />
           </label>
           <label>
             Depth (in)
-            <input
-              type="number"
-              min={6}
+            <ScrubNumberInput
+              min={1}
               max={240}
               step={0.5}
               value={selectedFurniture.depth}
-              onChange={(e) =>
-                onUpdateFurniture(selectedFurniture.id, {
-                  depth: Math.max(6, Number(e.target.value) || 12),
-                })
-              }
+              onChange={(depth) => onUpdateFurniture(selectedFurniture.id, { depth })}
             />
           </label>
           <label>
             Height (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={1}
               max={140}
               step={1}
               value={selectedFurniture.height}
-              onChange={(e) =>
-                onUpdateFurniture(selectedFurniture.id, {
-                  height: Math.max(1, Number(e.target.value) || 24),
-                })
-              }
+              onChange={(height) => onUpdateFurniture(selectedFurniture.id, { height })}
             />
           </label>
         </div>
@@ -378,24 +428,22 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         <div className="inline-2">
           <label>
             X Center (in)
-            <input
-              type="number"
+            <ScrubNumberInput
+              min={-500}
+              max={900}
               step={0.25}
               value={selectedFurniture.x}
-              onChange={(e) =>
-                onUpdateFurniture(selectedFurniture.id, { x: Number(e.target.value) || 0 })
-              }
+              onChange={(x) => onUpdateFurniture(selectedFurniture.id, { x })}
             />
           </label>
           <label>
             Y Center (in)
-            <input
-              type="number"
+            <ScrubNumberInput
+              min={-500}
+              max={900}
               step={0.25}
               value={selectedFurniture.y}
-              onChange={(e) =>
-                onUpdateFurniture(selectedFurniture.id, { y: Number(e.target.value) || 0 })
-              }
+              onChange={(y) => onUpdateFurniture(selectedFurniture.id, { y })}
             />
           </label>
         </div>
@@ -405,21 +453,26 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           selectedFurniture.type === 'custom_block' ||
           selectedFurniture.type === 'ceiling_light' ||
           selectedFurniture.type === 'pendant_light' ||
+          selectedFurniture.type === 'hanging_lantern' ||
+          selectedFurniture.type === 'string_lights' ||
+          selectedFurniture.type === 'picture_frame' ||
+          selectedFurniture.type === 'curtains' ||
+          selectedFurniture.type === 'monitor' ||
+          selectedFurniture.type === 'books' ||
+          selectedFurniture.type === 'radiator' ||
+          selectedFurniture.type === 'floor_trim' ||
           selectedFurniture.type === 'lone_light' ||
           (selectedFurniture.elevation ?? 0) > 0) && (
           <div className="inline-2">
             <label>
               Elevation / Mount (in)
-              <input
-                type="number"
+              <ScrubNumberInput
                 min={0}
                 max={120}
                 step={1}
                 value={selectedFurniture.elevation ?? 0}
-                onChange={(e) =>
-                  onUpdateFurniture(selectedFurniture.id, {
-                    elevation: Math.max(0, Number(e.target.value) || 0),
-                  })
+                onChange={(elevation) =>
+                  onUpdateFurniture(selectedFurniture.id, { elevation })
                 }
               />
             </label>
@@ -463,6 +516,8 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         {(selectedFurniture.type === 'ceiling_light' ||
           selectedFurniture.type === 'floor_lamp' ||
           selectedFurniture.type === 'pendant_light' ||
+          selectedFurniture.type === 'hanging_lantern' ||
+          selectedFurniture.type === 'string_lights' ||
           selectedFurniture.type === 'lone_light' ||
           selectedFurniture.type === 'bedside_table') && (
           <div className="custom-style-box">
@@ -508,28 +563,63 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
 
         {/* Colors & Custom Image Upload */}
         <div className="custom-style-box">
-          <div className="inline-2">
-            <div className="color-row">
-              <span>{selectedFurniture.type === 'bed' ? 'Duvet' : 'Primary'}</span>
-              <input
-                type="color"
-                value={selectedFurniture.color || '#94a3b8'}
-                onChange={(e) =>
-                  onUpdateFurniture(selectedFurniture.id, { color: e.target.value })
-                }
-              />
+          {selectedFurniture.type === 'bed' ? (
+            <div className="inline-3">
+              <div className="color-row">
+                <span>Bed Frame</span>
+                <input
+                  type="color"
+                  value={selectedFurniture.frameColor || '#475569'}
+                  onChange={(e) =>
+                    onUpdateFurniture(selectedFurniture.id, { frameColor: e.target.value })
+                  }
+                />
+              </div>
+              <div className="color-row">
+                <span>Duvet</span>
+                <input
+                  type="color"
+                  value={selectedFurniture.color || '#64748b'}
+                  onChange={(e) =>
+                    onUpdateFurniture(selectedFurniture.id, { color: e.target.value })
+                  }
+                />
+              </div>
+              <div className="color-row">
+                <span>Pillows</span>
+                <input
+                  type="color"
+                  value={selectedFurniture.pillowColor || '#f8fafc'}
+                  onChange={(e) =>
+                    onUpdateFurniture(selectedFurniture.id, { pillowColor: e.target.value })
+                  }
+                />
+              </div>
             </div>
-            <div className="color-row">
-              <span>{selectedFurniture.type === 'bed' ? 'Sheets' : 'Accent'}</span>
-              <input
-                type="color"
-                value={selectedFurniture.secondaryColor || '#f5f5f4'}
-                onChange={(e) =>
-                  onUpdateFurniture(selectedFurniture.id, { secondaryColor: e.target.value })
-                }
-              />
+          ) : (
+            <div className="inline-2">
+              <div className="color-row">
+                <span>Primary</span>
+                <input
+                  type="color"
+                  value={selectedFurniture.color || '#94a3b8'}
+                  onChange={(e) =>
+                    onUpdateFurniture(selectedFurniture.id, { color: e.target.value })
+                  }
+                />
+              </div>
+              <div className="color-row">
+                <span>Accent</span>
+                <input
+                  type="color"
+                  value={selectedFurniture.secondaryColor || '#f5f5f4'}
+                  onChange={(e) =>
+                    onUpdateFurniture(selectedFurniture.id, { secondaryColor: e.target.value })
+                  }
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="upload-row">
             <label className="upload-btn">
@@ -564,6 +654,43 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
               </button>
             )}
           </div>
+
+          {selectedFurniture.type === 'picture_frame' &&
+            (selectedFurniture.variant || cat?.defaultVariant) === 'pip' && (
+              <div className="upload-row">
+                <label className="upload-btn">
+                  <ImagePlus size={13} />
+                  <span>
+                    {selectedFurniture.pipImage ? 'Change PiP Inset Photo' : 'Upload PiP Inset Photo'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        readImageUpload(f, (url) =>
+                          onUpdateFurniture(selectedFurniture.id, { pipImage: url })
+                        );
+                      }
+                    }}
+                  />
+                </label>
+                {selectedFurniture.pipImage && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Remove PiP Image"
+                    onClick={() =>
+                      onUpdateFurniture(selectedFurniture.id, { pipImage: undefined })
+                    }
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
 
           {(selectedFurniture.type === 'bed' ||
             selectedFurniture.type === 'couch' ||
@@ -641,14 +768,12 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         <div className="inline-3">
           <label>
             Length (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={12}
               max={600}
               step={1}
               value={roundClean(getWallLength(selectedWall), 1)}
-              onChange={(e) => {
-                const nextLen = Math.max(12, Number(e.target.value) || 12);
+              onChange={(nextLen) => {
                 const { ux, uy } = getWallVectors(selectedWall);
                 onUpdateWall(selectedWall.id, {
                   x2: roundClean(selectedWall.x1 + ux * nextLen, 1),
@@ -659,32 +784,22 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           </label>
           <label>
             Height (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={24}
               max={180}
               step={6}
               value={selectedWall.height}
-              onChange={(e) =>
-                onUpdateWall(selectedWall.id, {
-                  height: Math.max(24, Number(e.target.value) || 96),
-                })
-              }
+              onChange={(height) => onUpdateWall(selectedWall.id, { height })}
             />
           </label>
           <label>
             Thick (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={2}
               max={16}
               step={0.5}
               value={selectedWall.thickness}
-              onChange={(e) =>
-                onUpdateWall(selectedWall.id, {
-                  thickness: Math.max(2, Number(e.target.value) || 5),
-                })
-              }
+              onChange={(thickness) => onUpdateWall(selectedWall.id, { thickness })}
             />
           </label>
         </div>
@@ -756,46 +871,32 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         <div className="inline-3">
           <label>
             Width (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={14}
               max={120}
               step={1}
               value={selectedOpening.width}
-              onChange={(e) =>
-                onUpdateOpening(selectedOpening.id, {
-                  width: Math.max(14, Number(e.target.value) || 32),
-                })
-              }
+              onChange={(width) => onUpdateOpening(selectedOpening.id, { width })}
             />
           </label>
           <label>
             Height (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={18}
               max={108}
               step={1}
               value={selectedOpening.height}
-              onChange={(e) =>
-                onUpdateOpening(selectedOpening.id, {
-                  height: Math.max(18, Number(e.target.value) || 48),
-                })
-              }
+              onChange={(height) => onUpdateOpening(selectedOpening.id, { height })}
             />
           </label>
           <label>
             Offset (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={10}
+              max={600}
               step={1}
               value={roundClean(selectedOpening.offset, 1)}
-              onChange={(e) =>
-                onUpdateOpening(selectedOpening.id, {
-                  offset: Math.max(10, Number(e.target.value) || 20),
-                })
-              }
+              onChange={(offset) => onUpdateOpening(selectedOpening.id, { offset })}
             />
           </label>
         </div>
@@ -803,17 +904,12 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
         {selectedOpening.type === 'window' && (
           <label>
             Sill Height (in)
-            <input
-              type="number"
+            <ScrubNumberInput
               min={0}
               max={72}
               step={2}
               value={selectedOpening.sillHeight}
-              onChange={(e) =>
-                onUpdateOpening(selectedOpening.id, {
-                  sillHeight: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
+              onChange={(sillHeight) => onUpdateOpening(selectedOpening.id, { sillHeight })}
             />
           </label>
         )}
@@ -844,6 +940,53 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
             </button>
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (selectedLabel) {
+    return (
+      <div className="inspector-body">
+        <div className="inspector-title-row">
+          <span className="wall-badge">Overhead Text Label</span>
+          <button
+            type="button"
+            className="icon-btn danger"
+            title="Delete Label"
+            onClick={() => onDeleteLabel(selectedLabel.id)}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+        <label>
+          Label Text
+          <input
+            className="name-input"
+            type="text"
+            value={selectedLabel.text}
+            onChange={(e) => onUpdateLabel(selectedLabel.id, { text: e.target.value })}
+          />
+        </label>
+        <div className="inline-2">
+          <label>
+            Font Size
+            <ScrubNumberInput
+              min={4}
+              max={18}
+              step={0.5}
+              value={selectedLabel.fontSize}
+              onChange={(fontSize) => onUpdateLabel(selectedLabel.id, { fontSize })}
+            />
+          </label>
+          <div className="color-row" style={{ alignSelf: 'end', marginBottom: 4 }}>
+            <span>Text Color</span>
+            <input
+              type="color"
+              value={selectedLabel.color || '#0f172a'}
+              onChange={(e) => onUpdateLabel(selectedLabel.id, { color: e.target.value })}
+            />
+          </div>
+        </div>
       </div>
     );
   }

@@ -6,6 +6,7 @@ import {
   FurnitureItem,
   MeasureMark,
   Opening,
+  OverheadLabel,
   RoomState,
   SnapIncrement,
   ToolMode,
@@ -36,7 +37,7 @@ interface Canvas2DProps {
   snap: SnapIncrement;
   smartAlign: boolean;
   selectedId: string | null;
-  selectedKind: 'furniture' | 'wall' | 'opening' | null;
+  selectedKind: 'furniture' | 'wall' | 'opening' | 'label' | null;
   pendingOpeningConfig: {
     type: 'door' | 'window';
     width: number;
@@ -45,12 +46,14 @@ interface Canvas2DProps {
   };
   defaultWallHeight: number;
   safeInsets?: { left: number; right: number; top: number; bottom: number };
-  onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | null) => void;
+  onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | 'label' | null) => void;
   onUpdateFurniture: (id: string, patch: Partial<FurnitureItem>) => void;
   onUpdateWall: (id: string, patch: Partial<Wall>) => void;
   onUpdateOpening: (id: string, patch: Partial<Opening>) => void;
   onAddWall: (x1: number, y1: number, x2: number, y2: number, height: number) => void;
   onAddOpening: (wallId: string, offset: number, type: 'door' | 'window') => void;
+  onAddLabel: (x: number, y: number) => void;
+  onUpdateLabel: (id: string, patch: Partial<OverheadLabel>) => void;
   onAddMeasurement: (m: MeasureMark) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearMeasurements: () => void;
@@ -68,6 +71,7 @@ type DragState =
   | { type: 'none' }
   | { type: 'pan'; startClient: Vec2; startOffset: Vec2 }
   | { type: 'furniture'; id: string; grabOffset: Vec2 }
+  | { type: 'label'; id: string; grabOffset: Vec2 }
   | { type: 'rotate'; id: string }
   | { type: 'wall_endpoint'; wallId: string; end: 'start' | 'end' }
   | { type: 'opening'; id: string; wallId: string };
@@ -89,6 +93,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   onUpdateOpening,
   onAddWall,
   onAddOpening,
+  onAddLabel,
+  onUpdateLabel,
   onAddMeasurement,
   onDeleteMeasurement,
   onClearMeasurements,
@@ -297,6 +303,14 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     };
   }, [tool, cursorWorld, room.walls, pendingOpeningConfig.width, altPressed, snap]);
 
+  const activePointersRef = useRef<Map<number, Vec2>>(new Map());
+  const pinchStartRef = useRef<{
+    dist: number;
+    midScreen: Vec2;
+    startScale: number;
+    startPan: Vec2;
+  } | null>(null);
+
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const rect = containerRef.current?.getBoundingClientRect();
@@ -313,11 +327,38 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     });
   };
 
-  const handleBackgroundMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+  const handleBackgroundPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Two-finger pinch-to-zoom & pan gesture on touch devices
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const rect = containerRef.current?.getBoundingClientRect();
+      const midScreen = {
+        x: (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0),
+        y: (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0),
+      };
+      pinchStartRef.current = {
+        dist: Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+        midScreen,
+        startScale: scale,
+        startPan: pan,
+      };
+      setDrag({ type: 'none' });
+      return;
+    }
+
     const world = screenToWorld(e.clientX, e.clientY);
 
     if (e.button === 1 || e.button === 2) {
       setDrag({ type: 'pan', startClient: { x: e.clientX, y: e.clientY }, startOffset: pan });
+      return;
+    }
+
+    if (tool === 'add_text') {
+      const snapped = snapArchitecturalPoint(world, null);
+      onAddLabel(snapped.x, snapped.y);
+      onFinishTool();
       return;
     }
 
@@ -372,7 +413,33 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const rect = containerRef.current?.getBoundingClientRect();
+      const midScreen = {
+        x: (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0),
+        y: (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0),
+      };
+      const p0 = pinchStartRef.current;
+      const nextScale = Math.max(1.0, Math.min(10, p0.startScale * (dist / p0.dist)));
+      const worldMid = {
+        x: (p0.midScreen.x - p0.startPan.x) / p0.startScale,
+        y: (p0.midScreen.y - p0.startPan.y) / p0.startScale,
+      };
+      setScale(nextScale);
+      setPan({
+        x: midScreen.x - worldMid.x * nextScale,
+        y: midScreen.y - worldMid.y * nextScale,
+      });
+      return;
+    }
+
     const world = screenToWorld(e.clientX, e.clientY);
     setCursorWorld(world);
 
@@ -380,6 +447,15 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       setPan({
         x: drag.startOffset.x + (e.clientX - drag.startClient.x),
         y: drag.startOffset.y + (e.clientY - drag.startClient.y),
+      });
+      return;
+    }
+
+    if (drag.type === 'label') {
+      const effSnap: SnapIncrement = altPressed ? 0 : snap;
+      onUpdateLabel(drag.id, {
+        x: snapValue(world.x - drag.grabOffset.x, effSnap),
+        y: snapValue(world.y - drag.grabOffset.y, effSnap),
       });
       return;
     }
@@ -435,7 +511,15 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
   };
 
-  const handleMouseUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
+    if (e) {
+      activePointersRef.current.delete(e.pointerId);
+    } else {
+      activePointersRef.current.clear();
+    }
+    if (activePointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
     setDrag({ type: 'none' });
     setGuides([]);
   };
@@ -599,6 +683,14 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               </button>
             </>
           )}
+          {tool === 'add_text' && (
+            <>
+              <span>Click anywhere on the plan to place a text label</span>
+              <button type="button" onClick={onFinishTool}>
+                Cancel
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -625,17 +717,21 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           cursor:
             tool === 'draw_wall' || tool === 'measure'
               ? 'crosshair'
+              : tool === 'add_text'
+              ? 'text'
               : drag.type === 'pan'
               ? 'grabbing'
               : 'default',
           userSelect: 'none',
+          touchAction: 'none',
         }}
         onWheel={handleWheel}
-        onMouseDown={handleBackgroundMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={() => {
-          handleMouseUp();
+        onPointerDown={handleBackgroundPointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onPointerLeave={(e) => {
+          handlePointerUp(e);
           setHoveredItemId(null);
         }}
         onDoubleClick={() => {
@@ -757,7 +853,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             return (
               <g
                 key={wall.id}
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
                   if (tool !== 'select') return;
                   e.stopPropagation();
                   onSelect(wall.id, 'wall');
@@ -834,7 +930,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                         stroke="#ffffff"
                         strokeWidth={0.8}
                         style={{ cursor: 'move' }}
-                        onMouseDown={(e) => {
+                        onPointerDown={(e) => {
                           e.stopPropagation();
                           setDrag({ type: 'wall_endpoint', wallId: w.id, end });
                         }}
@@ -856,7 +952,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               return (
                 <g
                   key={op.id}
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     if (tool !== 'select') return;
                     e.stopPropagation();
                     onSelect(op.id, 'opening');
@@ -913,7 +1009,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             return (
               <g
                 key={op.id}
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
                   if (tool !== 'select') return;
                   e.stopPropagation();
                   onSelect(op.id, 'opening');
@@ -992,11 +1088,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                 <g
                   key={item.id}
                   transform={`translate(${item.x}, ${item.y}) rotate(${item.rotation})`}
-                  onMouseEnter={() => setHoveredItemId(item.id)}
-                  onMouseLeave={() =>
+                  onPointerEnter={() => setHoveredItemId(item.id)}
+                  onPointerLeave={() =>
                     setHoveredItemId((cur) => (cur === item.id ? null : cur))
                   }
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
+                    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                    if (activePointersRef.current.size >= 2) return;
                     if (tool !== 'select') return;
                     e.stopPropagation();
                     onSelect(item.id, 'furniture');
@@ -1037,7 +1135,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                         stroke="#ffffff"
                         strokeWidth={0.75}
                         style={{ cursor: 'crosshair' }}
-                        onMouseDown={(e) => {
+                        onPointerDown={(e) => {
                           e.stopPropagation();
                           setDrag({ type: 'rotate', id: item.id });
                         }}
@@ -1151,7 +1249,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                 <g
                   transform={`translate(${mx}, ${my})`}
                   style={{ cursor: 'pointer' }}
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     e.stopPropagation();
                     onDeleteMeasurement(m.id);
                   }}
@@ -1218,6 +1316,56 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               </g>
             </g>
           )}
+
+          {/* Overhead Plan Text Labels */}
+          {(room.labels ?? []).map((lbl) => {
+            const isSel = selectedKind === 'label' && selectedId === lbl.id;
+            const fs = Math.max(4, Math.min(18, lbl.fontSize || 7));
+            const approxW = Math.max(20, lbl.text.length * fs * 0.62 + 8);
+            const boxH = fs + 6;
+            return (
+              <g
+                key={lbl.id}
+                transform={`translate(${lbl.x}, ${lbl.y})`}
+                onPointerDown={(e) => {
+                  if (tool !== 'select') return;
+                  e.stopPropagation();
+                  onSelect(lbl.id, 'label');
+                  const w = screenToWorld(e.clientX, e.clientY);
+                  setDrag({
+                    type: 'label',
+                    id: lbl.id,
+                    grabOffset: { x: w.x - lbl.x, y: w.y - lbl.y },
+                  });
+                }}
+                style={{ cursor: tool === 'select' ? 'grab' : 'inherit' }}
+              >
+                <rect
+                  x={-approxW / 2}
+                  y={-boxH / 2}
+                  width={approxW}
+                  height={boxH}
+                  rx={3}
+                  fill={isSel ? 'rgba(10,132,255,0.12)' : 'rgba(255,255,255,0.82)'}
+                  stroke={isSel ? '#0a84ff' : 'rgba(148,163,184,0.65)'}
+                  strokeWidth={isSel ? 1.1 : 0.6}
+                />
+                <text
+                  x={0}
+                  y={0.4}
+                  fill={lbl.color || '#0f172a'}
+                  fontSize={fs}
+                  fontWeight={700}
+                  fontFamily="-apple-system, Inter, sans-serif"
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {lbl.text}
+                </text>
+              </g>
+            );
+          })}
 
           {/* Wall Drawing Draft Line */}
           {tool === 'draw_wall' && wallDraftStart && draftEndPoint && (
@@ -1293,7 +1441,11 @@ const Furniture2DShape: React.FC<{
   const isWallMounted =
     (item.elevation ?? 0) > 0 ||
     item.type === 'clothes_shelf' ||
-    item.type === 'empty_wall_shelf';
+    item.type === 'empty_wall_shelf' ||
+    item.type === 'picture_frame' ||
+    item.type === 'string_lights' ||
+    item.type === 'curtains' ||
+    item.type === 'floor_trim';
 
   const fillBg = showError
     ? 'rgba(220, 38, 38, 0.12)'
@@ -1404,6 +1556,7 @@ const Furniture2DShape: React.FC<{
           item.variant === 'round') ||
         item.type === 'ceiling_light' ||
         item.type === 'pendant_light' ||
+        item.type === 'hanging_lantern' ||
         item.type === 'floor_lamp' ||
         item.type === 'lone_light' ||
         (item.type === 'custom_block' &&
@@ -1415,6 +1568,7 @@ const Furniture2DShape: React.FC<{
           fill={
             item.type === 'ceiling_light' ||
             item.type === 'pendant_light' ||
+            item.type === 'hanging_lantern' ||
             item.type === 'lone_light'
               ? 'rgba(254, 243, 199, 0.72)'
               : item.customImage
@@ -1424,6 +1578,7 @@ const Furniture2DShape: React.FC<{
           stroke={
             item.type === 'ceiling_light' ||
             item.type === 'pendant_light' ||
+            item.type === 'hanging_lantern' ||
             item.type === 'lone_light'
               ? '#d97706'
               : borderColor
@@ -1497,38 +1652,56 @@ const Furniture2DShape: React.FC<{
       {/* Specific Architectural Linework Details (Image 1 Style!) */}
       {item.type === 'bed' && (
         <g>
-          {/* Headboard */}
-          <rect x={-hw} y={-hd} width={item.width} height={3.5} fill="#cbd5e1" stroke="#334155" strokeWidth={0.6} />
-          {/* Pillows */}
+          {/* Headboard (Bed Frame Color) */}
+          <rect
+            x={-hw}
+            y={-hd}
+            width={item.width}
+            height={4}
+            fill={item.frameColor || '#475569'}
+            stroke="#334155"
+            strokeWidth={0.6}
+          />
+          {/* Pillows (Pillow Color) */}
           <rect
             x={-hw + 3}
-            y={-hd + 5}
+            y={-hd + 5.2}
             width={item.width / 2 - 4.5}
             height={11.5}
-            rx={1.8}
-            fill="#ffffff"
+            rx={2}
+            fill={item.pillowColor || '#ffffff'}
             stroke="#334155"
             strokeWidth={0.6}
           />
           <rect
             x={1.5}
-            y={-hd + 5}
+            y={-hd + 5.2}
             width={item.width / 2 - 4.5}
             height={11.5}
-            rx={1.8}
-            fill="#ffffff"
+            rx={2}
+            fill={item.pillowColor || '#ffffff'}
             stroke="#334155"
             strokeWidth={0.6}
           />
-          {/* Striped / custom sheet cover */}
+          {/* Duvet Blanket (Duvet Color or custom image) */}
           <rect
             x={-hw + 0.8}
-            y={-hd + 21}
+            y={-hd + 20}
             width={item.width - 1.6}
-            height={item.depth - 21.8}
-            fill={item.customImage ? `url(#${patternId})` : 'url(#bed-stripes)'}
+            height={item.depth - 20.8}
+            rx={1.2}
+            fill={item.customImage ? `url(#${patternId})` : item.color}
+            fillOpacity={item.customImage ? 1 : 0.88}
             stroke="#475569"
             strokeWidth={0.5}
+          />
+          <line
+            x1={-hw + 1.5}
+            y1={-hd + 25}
+            x2={hw - 1.5}
+            y2={-hd + 25}
+            stroke="rgba(255,255,255,0.55)"
+            strokeWidth={0.7}
           />
         </g>
       )}
@@ -1746,13 +1919,95 @@ const Furniture2DShape: React.FC<{
 
       {(item.type === 'ceiling_light' ||
         item.type === 'pendant_light' ||
+        item.type === 'hanging_lantern' ||
         item.type === 'floor_lamp' ||
         item.type === 'lone_light') && (
         <g>
           <circle cx={0} cy={0} r={Math.min(hw, hd) * 0.36} fill="#fbbf24" opacity={0.85} />
           <line x1={-hw * 0.55} y1={0} x2={hw * 0.55} y2={0} stroke="#b45309" strokeWidth={0.5} />
           <line x1={0} y1={-hd * 0.55} x2={0} y2={hd * 0.55} stroke="#b45309" strokeWidth={0.5} />
+          {item.type === 'hanging_lantern' && (
+            <circle cx={0} cy={0} r={Math.min(hw, hd) * 0.65} fill="none" stroke="#d97706" strokeWidth={0.55} strokeDasharray="1.5 1" />
+          )}
         </g>
+      )}
+
+      {item.type === 'string_lights' && (
+        <g>
+          <line x1={-hw + 1} y1={0} x2={hw - 1} y2={0} stroke="#475569" strokeWidth={0.55} strokeDasharray="2 1" />
+          {[-0.7, -0.35, 0, 0.35, 0.7].map((t, i) => (
+            <circle key={i} cx={t * hw} cy={0} r={1.2} fill="#fbbf24" stroke="#b45309" strokeWidth={0.35} />
+          ))}
+        </g>
+      )}
+
+      {item.type === 'picture_frame' && (
+        <g>
+          <rect x={-hw + 1.5} y={-hd + 0.8} width={item.width - 3} height={item.depth - 1.6} fill="#cbd5e1" stroke="#334155" strokeWidth={0.5} />
+          {item.variant === 'pip' && (
+            <rect x={hw - 8} y={-hd + 1} width={6} height={Math.max(1.5, item.depth - 2)} fill="#0ea5e9" />
+          )}
+        </g>
+      )}
+
+      {item.type === 'curtains' && (() => {
+        const count = Math.max(4, Math.floor(item.width / 8));
+        return (
+          <g>
+            <line x1={-hw} y1={-hd + 1.2} x2={hw} y2={-hd + 1.2} stroke="#334155" strokeWidth={0.75} />
+            {Array.from({ length: count }, (_, i) => {
+              const px = -hw + 3 + (i / Math.max(1, count - 1)) * (item.width - 6);
+              return <circle key={i} cx={px} cy={0.8} r={1.4} fill={item.color} stroke="#475569" strokeWidth={0.35} />;
+            })}
+          </g>
+        );
+      })()}
+
+      {item.type === 'books' && (
+        <g>
+          {[-0.3, -0.1, 0.1, 0.3].map((t, idx) => (
+            <rect
+              key={idx}
+              x={t * item.width - 1.5}
+              y={-hd + 1.2}
+              width={2.6}
+              height={item.depth - 2.4}
+              fill={['#93c5fd', '#fca5a5', '#fcd34d', '#86efac'][idx]}
+              stroke="#334155"
+              strokeWidth={0.35}
+            />
+          ))}
+        </g>
+      )}
+
+      {item.type === 'monitor' && (
+        <g>
+          {item.variant === 'dual' ? (
+            <>
+              <rect x={-hw + 1} y={-2.2} width={hw - 2} height={2.4} rx={0.6} fill="#0f172a" />
+              <rect x={1} y={-2.2} width={hw - 2} height={2.4} rx={0.6} fill="#0f172a" />
+            </>
+          ) : (
+            <rect x={-hw + 1.5} y={-2.2} width={item.width - 3} height={2.4} rx={0.6} fill="#0f172a" />
+          )}
+          <rect x={-3} y={0.5} width={6} height={3} rx={0.5} fill="#64748b" />
+        </g>
+      )}
+
+      {item.type === 'radiator' && (() => {
+        const count = Math.max(5, Math.floor(item.width / 3.5));
+        return (
+          <g>
+            {Array.from({ length: count }, (_, i) => {
+              const x = -hw + 2 + (i / Math.max(1, count - 1)) * (item.width - 4);
+              return <line key={i} x1={x} y1={-hd + 1} x2={x} y2={hd - 1} stroke="#475569" strokeWidth={0.75} />;
+            })}
+          </g>
+        );
+      })()}
+
+      {item.type === 'floor_trim' && (
+        <line x1={-hw} y1={0} x2={hw} y2={0} stroke={item.color || '#cbd5e1'} strokeWidth={Math.max(1.2, item.depth)} />
       )}
 
       {item.type === 'custom_block' && item.variant === 'wedge' && (

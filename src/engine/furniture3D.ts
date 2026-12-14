@@ -433,12 +433,21 @@ export function buildWallMeshes(
       doorLeaf.receiveShadow = true;
       doorLeaf.userData = { id: op.id, kind: 'opening' };
 
-      const knob = new THREE.Mesh(
-        new THREE.SphereGeometry(0.11, 12, 12),
-        new THREE.MeshStandardMaterial({ color: '#d4af37', metalness: 0.8, roughness: 0.25 })
-      );
-      knob.position.set(dirSign * (opW * 0.84), 36 * S, localSwingSign * 0.1);
-      doorLeaf.add(knob);
+      const knobMat = new THREE.MeshStandardMaterial({
+        color: '#d4af37',
+        metalness: 0.82,
+        roughness: 0.24,
+      });
+      const knobX = dirSign * (opW * 0.37);
+      const knobY = 36 * S - opCy;
+      const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.22, 8), knobMat);
+      spindle.rotation.x = Math.PI / 2;
+      spindle.position.set(knobX, knobY, 0);
+      const knobFront = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 12), knobMat);
+      knobFront.position.set(knobX, knobY, localSwingSign * 0.12);
+      const knobBack = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 12), knobMat);
+      knobBack.position.set(knobX, knobY, -localSwingSign * 0.12);
+      doorLeaf.add(spindle, knobFront, knobBack);
       pivot.add(doorLeaf);
 
       const swingDir = worldInfo.normal.x * -uy + worldInfo.normal.y * ux >= 0 ? 1 : -1;
@@ -549,86 +558,130 @@ export function buildFurnitureMesh(
 
   if (item.type === 'bed') {
     const isBunk = item.variant === 'bunk';
-    const sheetMat = new THREE.MeshStandardMaterial({
+    const frameHex = item.frameColor || '#334155';
+    const pillowHex = item.pillowColor || '#f5f5f4';
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: frameHex,
+      map: textures.wood,
+      roughness: 0.65,
+      metalness: 0.06,
+    });
+    const duvetMat = new THREE.MeshStandardMaterial({
       color: customTex ? '#ffffff' : baseColor,
       map: customTex || textures.linen,
       roughness: 0.88,
     });
+    const pillowMat = new THREE.MeshStandardMaterial({
+      color: pillowHex,
+      map: textures.linen,
+      roughness: 0.9,
+    });
 
     if (isBunk) {
-      // 4 sturdy wood corner posts + 2 stacked mattresses + ladder
       const postT = 2.5 * S;
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(postT, h, postT), woodMat);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(postT, h, postT), frameMat);
           post.position.set(sx * (w / 2 - postT / 2), h / 2, sz * (d / 2 - postT / 2));
           group.add(post);
         }
       }
       for (const deckY of [11 * S, h * 0.62]) {
-        const frame = new THREE.Mesh(new THREE.BoxGeometry(w, 3 * S, d), woodMat);
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(w, 3 * S, d), frameMat);
         frame.position.y = deckY;
         const matt = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 6.5 * S, d * 0.92), whiteFabric);
         matt.position.y = deckY + 4.5 * S;
-        const duvet = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 5 * S, d * 0.64), sheetMat);
+        const duvet = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 5 * S, d * 0.64), duvetMat);
         duvet.position.set(0, deckY + 5.5 * S, d * 0.14);
-        const pillow = new THREE.Mesh(new THREE.BoxGeometry(w * 0.56, 3.5 * S, 11 * S), whiteFabric);
+        const pillow = new THREE.Mesh(new THREE.BoxGeometry(w * 0.56, 3.8 * S, 11 * S), pillowMat);
         pillow.position.set(0, deckY + 9 * S, -d / 2 + 10 * S);
         group.add(frame, matt, duvet, pillow);
       }
-      // Side ladder
       for (const lx of [-0.3, 0.3]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(1.5 * S, h * 0.85, 1.5 * S), woodMat);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(1.5 * S, h * 0.85, 1.5 * S), frameMat);
         rail.position.set(w / 2 + 0.04, h * 0.43, lx * d * 0.35);
         group.add(rail);
       }
     } else {
-      const frameH = 9 * S;
-      const frame = new THREE.Mesh(
-        new THREE.BoxGeometry(w, frameH, d),
-        new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.72 })
-      );
-      frame.position.y = 4.5 * S + frameH / 2;
-      group.add(frame);
+      // Sculpted wood/upholstered frame rails + tapered legs + paneled headboard
+      const legH = 5.5 * S;
+      const frameH = 7.5 * S;
+      const railMat = frameMat;
 
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.05, 4.5 * S, 10), woodMat);
-          leg.position.set(sx * (w / 2 - 0.25), 2.25 * S, sz * (d / 2 - 0.25));
-          group.add(leg);
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.06, legH, 12), frameMat);
+          leg.position.set(sx * (w / 2 - 0.22), legH / 2, sz * (d / 2 - 0.22));
+          const footCap = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.12, 10), brassMat);
+          footCap.position.set(sx * (w / 2 - 0.22), 0.06, sz * (d / 2 - 0.22));
+          group.add(leg, footCap);
         }
       }
 
-      const hb = new THREE.Mesh(
-        new THREE.BoxGeometry(w + 0.08, h, 3.2 * S),
-        new THREE.MeshStandardMaterial({ color: '#334155', map: textures.linen, roughness: 0.85 })
-      );
-      hb.position.set(0, h / 2, -d / 2 + 1.6 * S);
-      group.add(hb);
+      const baseFrame = new THREE.Mesh(new THREE.BoxGeometry(w, frameH, d), railMat);
+      baseFrame.position.y = legH + frameH / 2;
+      group.add(baseFrame);
 
+      // Paneled headboard with crown trim
+      const hb = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, h, 3.4 * S), frameMat);
+      hb.position.set(0, h / 2, -d / 2 + 1.7 * S);
+      const hbCrown = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 1.4 * S, 4 * S), frameMat);
+      hbCrown.position.set(0, h + 0.7 * S, -d / 2 + 1.7 * S);
+      group.add(hb, hbCrown);
+
+      // Vertical tufted/chamfered panels on headboard
+      const panelCount = item.width >= 58 ? 3 : 2;
+      for (let p = 0; p < panelCount; p++) {
+        const pw = (w * 0.88) / panelCount - 0.08;
+        const px = -w * 0.44 + ((p + 0.5) * (w * 0.88)) / panelCount;
+        const panel = new THREE.Mesh(
+          new THREE.BoxGeometry(pw, h * 0.54, 0.8 * S),
+          new THREE.MeshStandardMaterial({ color: frameHex, map: textures.linen, roughness: 0.85 })
+        );
+        panel.position.set(px, h * 0.66, -d / 2 + 3.6 * S);
+        group.add(panel);
+      }
+
+      // Crisp thick mattress
       const matH = 9.5 * S;
-      const mattress = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, matH, d * 0.93), whiteFabric);
-      mattress.position.set(0, 12.5 * S + matH / 2, 1.4 * S);
+      const mattress = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.94, matH, d * 0.92),
+        new THREE.MeshStandardMaterial({ color: '#f8fafc', map: textures.linen, roughness: 0.92 })
+      );
+      mattress.position.set(0, legH + frameH * 0.85 + matH / 2, 1.4 * S);
       group.add(mattress);
 
-      const duvet = new THREE.Mesh(new THREE.BoxGeometry(w * 0.97, matH * 0.72, d * 0.65), sheetMat);
-      duvet.position.set(0, 14.5 * S + (matH * 0.72) / 2, d * 0.15);
-      group.add(duvet);
+      // Plush rounded duvet + folded top cuff
+      const duvetTopY = legH + frameH * 0.85 + matH * 0.65;
+      const duvet = new THREE.Mesh(new THREE.BoxGeometry(w * 0.98, matH * 0.72, d * 0.64), duvetMat);
+      duvet.position.set(0, duvetTopY, d * 0.16);
+      const duvetCuff = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.14, w * 0.97, 12),
+        duvetMat
+      );
+      duvetCuff.rotation.z = Math.PI / 2;
+      duvetCuff.position.set(0, duvetTopY + matH * 0.25, -d * 0.15);
+      group.add(duvet, duvetCuff);
 
       if (item.showAccents !== false) {
+        // Textured foot runner / throw blanket
         const throwBlanket = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.99, 1.4 * S, d * 0.22),
+          new THREE.BoxGeometry(w * 1.0, 1.4 * S, d * 0.2),
           new THREE.MeshStandardMaterial({ color: secColor, map: textures.linen, roughness: 0.92 })
         );
-        throwBlanket.position.set(0, 21.6 * S, d * 0.34);
+        throwBlanket.position.set(0, duvetTopY + matH * 0.38, d * 0.34);
         group.add(throwBlanket);
 
-        for (const side of [-1, 1]) {
-          const pillow = new THREE.Mesh(
-            new THREE.BoxGeometry(w * 0.38, 4.2 * S, 13 * S),
-            whiteFabric
-          );
-          pillow.position.set(side * (w * 0.22), 22.8 * S, -d / 2 + 11.5 * S);
+        // Sculpted plump pillows using scaled spheres/boxes for soft cushion silhouette
+        const numPillows = item.width < 44 ? 1 : 2;
+        for (let i = 0; i < numPillows; i++) {
+          const px = numPillows === 1 ? 0 : (i === 0 ? -1 : 1) * (w * 0.23);
+          const pW = numPillows === 1 ? w * 0.62 : w * 0.4;
+          const pillow = new THREE.Mesh(new THREE.SphereGeometry(0.5, 18, 14), pillowMat);
+          pillow.scale.set(pW, 5.4 * S, 13 * S);
+          pillow.position.set(px, legH + frameH * 0.85 + matH + 1.8 * S, -d / 2 + 12 * S);
+          pillow.rotation.x = 0.18;
           group.add(pillow);
         }
       }
@@ -723,9 +776,10 @@ export function buildFurnitureMesh(
     bay.position.set(0, cabH * 0.62, d / 2 + 0.02);
     group.add(bay);
 
-    if (item.variant !== 'console_only' && h > 28 * S) {
-      const tvW = w * 0.78;
-      const tvH = Math.max(1.2, h - cabH - 3 * S);
+    if (item.variant !== 'console_only' && h > 24 * S) {
+      const diag = item.tvSize || 55;
+      const tvW = Math.min(w * 1.15, diag * 0.87 * S);
+      const tvH = Math.max(1.0, diag * 0.49 * S);
       const stand = new THREE.Mesh(new THREE.BoxGeometry(tvW * 0.28, 3 * S, 0.3), darkMetal);
       stand.position.set(0, cabH + 1.5 * S, -0.08);
       const bezel = new THREE.Mesh(new THREE.BoxGeometry(tvW, tvH, 1.5 * S), darkMetal);
@@ -1405,6 +1459,251 @@ export function buildFurnitureMesh(
       m.position.y = cy;
       group.add(m);
     }
+  } else if (item.type === 'hanging_lantern') {
+    const isOn = item.lightEnabled !== false;
+    const lCol = item.lightColor || '#ffd18c';
+    const mountY = baseElev > 0 ? baseElev : 68 * S;
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.5, 8), darkMetal);
+    cord.position.y = mountY + h + 1.1;
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: baseColor,
+      emissive: isOn ? lCol : '#000000',
+      emissiveIntensity: isOn ? (isNight ? 1.6 : 0.55) : 0,
+      roughness: 0.78,
+    });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.5, 22, 16), lanternMat);
+    body.scale.set(w, item.variant === 'bamboo' ? h * 1.15 : h * 0.92, d);
+    body.position.y = mountY + h / 2;
+    const topCap = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.18, w * 0.22, 0.12, 16), darkMetal);
+    topCap.position.y = mountY + h - 0.05;
+    const botCap = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.16, w * 0.12, 0.1, 16), darkMetal);
+    botCap.position.y = mountY + 0.05;
+    group.add(cord, body, topCap, botCap);
+
+    if (item.variant === 'bamboo') {
+      for (let r = 0; r < 5; r++) {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(w * 0.44 * Math.sin(((r + 1) / 6) * Math.PI), 0.025, 6, 20),
+          new THREE.MeshStandardMaterial({ color: secColor, roughness: 0.7 })
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = mountY + ((r + 1) / 6) * h;
+        group.add(ring);
+      }
+    }
+    if (isOn) {
+      const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.9) * (isNight ? 3.2 : 0.45), 18, 1.5);
+      pt.position.set(0, mountY + h / 2, 0);
+      group.add(pt);
+    }
+  } else if (item.type === 'string_lights') {
+    const isOn = item.lightEnabled !== false;
+    const lCol = item.lightColor || '#ffd896';
+    const mountY = baseElev > 0 ? baseElev : 78 * S;
+    const bulbCount = Math.max(6, Math.min(12, Math.floor(item.width / 8)));
+    const curvePts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16;
+      const sx = -w / 2 + t * w;
+      const sag = Math.sin(t * Math.PI) * (h * 0.65);
+      curvePts.push(new THREE.Vector3(sx, mountY + h - sag, 0));
+    }
+    const curve = new THREE.CatmullRomCurve3(curvePts);
+    const wire = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 20, 0.022, 6, false),
+      darkMetal
+    );
+    group.add(wire);
+
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: isOn ? '#fffbeb' : '#64748b',
+      emissive: isOn ? lCol : '#000000',
+      emissiveIntensity: isOn ? (isNight ? 2.2 : 0.7) : 0,
+      roughness: 0.25,
+    });
+    for (let i = 1; i < bulbCount; i++) {
+      const t = i / bulbCount;
+      const p = curve.getPoint(t);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), bulbMat);
+      bulb.position.set(p.x, p.y - 0.1, p.z);
+      group.add(bulb);
+    }
+    if (isOn) {
+      for (const lx of [-w * 0.26, w * 0.26]) {
+        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.5) * (isNight ? 1.8 : 0.25), 14, 1.6);
+        pt.position.set(lx, mountY + h * 0.4, 0.25);
+        group.add(pt);
+      }
+    }
+  } else if (item.type === 'picture_frame') {
+    const mountY = baseElev > 0 ? baseElev : 48 * S;
+    const cy = mountY + h / 2;
+    const frameOuter = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), woodMat);
+    frameOuter.position.set(0, cy, 0);
+    const matBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.88, h * 0.88, 0.04),
+      new THREE.MeshStandardMaterial({ color: secColor, roughness: 0.85 })
+    );
+    matBoard.position.set(0, cy, d / 2 + 0.01);
+
+    const artMat = new THREE.MeshStandardMaterial({
+      color: customTex ? '#ffffff' : '#64748b',
+      map: customTex || textures.rugPattern,
+      roughness: 0.45,
+    });
+    const mainPic = new THREE.Mesh(new THREE.BoxGeometry(w * 0.74, h * 0.74, 0.04), artMat);
+    mainPic.position.set(0, cy, d / 2 + 0.03);
+    group.add(frameOuter, matBoard, mainPic);
+
+    if (item.variant === 'pip') {
+      const pipTex = getCustomTexture(item.pipImage, onTextureReady);
+      const pipFrame = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.34, h * 0.34, 0.05),
+        new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.45 })
+      );
+      pipFrame.position.set(w * 0.22, cy - h * 0.2, d / 2 + 0.06);
+      const pipPic = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.28, h * 0.28, 0.04),
+        new THREE.MeshStandardMaterial({
+          color: pipTex ? '#ffffff' : '#e2e8f0',
+          map: pipTex || textures.linen,
+          roughness: 0.35,
+        })
+      );
+      pipPic.position.set(w * 0.22, cy - h * 0.2, d / 2 + 0.08);
+      group.add(pipFrame, pipPic);
+    }
+  } else if (item.type === 'curtains') {
+    const mountY = baseElev > 0 ? baseElev : 6 * S;
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, w + 0.4, 10),
+      new THREE.MeshStandardMaterial({ color: secColor, metalness: 0.65, roughness: 0.35 })
+    );
+    rod.rotation.z = Math.PI / 2;
+    rod.position.set(0, mountY + h, 0);
+    group.add(rod);
+
+    for (const sx of [-1, 1]) {
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), brassMat);
+      finial.position.set(sx * (w / 2 + 0.22), mountY + h, 0);
+      group.add(finial);
+    }
+
+    const fabricMat = new THREE.MeshStandardMaterial({
+      color: customTex ? '#ffffff' : baseColor,
+      map: customTex || textures.linen,
+      transparent: item.variant === 'sheer',
+      opacity: item.variant === 'sheer' ? 0.62 : 0.96,
+      roughness: 0.9,
+    });
+
+    if (item.variant === 'sheer') {
+      const pleats = 8;
+      for (let p = 0; p < pleats; p++) {
+        const px = -w * 0.46 + (p / (pleats - 1)) * (w * 0.92);
+        const fold = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, h, 8), fabricMat);
+        fold.position.set(px, mountY + h / 2, (p % 2 === 0 ? 1 : -1) * 0.05);
+        group.add(fold);
+      }
+    } else {
+      for (const side of [-1, 1]) {
+        for (let p = 0; p < 4; p++) {
+          const px = side * (w * 0.34 + (p - 1.5) * 0.14);
+          const fold = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, h, 8), fabricMat);
+          fold.position.set(px, mountY + h / 2, (p % 2 === 0 ? 1 : -1) * 0.05);
+          group.add(fold);
+        }
+      }
+    }
+  } else if (item.type === 'books') {
+    const cy = baseElev;
+    const bColors = [baseColor, secColor, '#38bdf8', '#f43f5e', '#e2e8f0', '#34d399'];
+    if (item.variant === 'stack') {
+      for (let i = 0; i < 3; i++) {
+        const bh = h / 3;
+        const bk = new THREE.Mesh(
+          new THREE.BoxGeometry(w * (1 - i * 0.08), bh * 0.9, d * (1 - i * 0.06)),
+          new THREE.MeshStandardMaterial({ color: bColors[i % bColors.length], roughness: 0.82 })
+        );
+        bk.position.set(0, cy + bh * (i + 0.5), 0);
+        bk.rotation.y = (i - 1) * 0.08;
+        group.add(bk);
+      }
+    } else {
+      const count = 6;
+      const bw = (w * 0.9) / count;
+      for (let i = 0; i < count; i++) {
+        const bh = h * (0.78 + (i % 3) * 0.1);
+        const bk = new THREE.Mesh(
+          new THREE.BoxGeometry(bw * 0.88, bh, d * 0.9),
+          new THREE.MeshStandardMaterial({ color: bColors[i % bColors.length], roughness: 0.8 })
+        );
+        bk.position.set(-w * 0.45 + bw * (i + 0.5), cy + bh / 2, 0);
+        group.add(bk);
+      }
+    }
+  } else if (item.type === 'monitor') {
+    const mountY = baseElev;
+    const count = item.variant === 'dual' ? 2 : 1;
+    const singleW = count === 2 ? w * 0.47 : w;
+    for (let i = 0; i < count; i++) {
+      const mx = count === 2 ? (i === 0 ? -w * 0.25 : w * 0.25) : 0;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(singleW * 0.36, 0.06, d * 0.82), darkMetal);
+      base.position.set(mx, mountY + 0.03, 0);
+      const neck = new THREE.Mesh(new THREE.BoxGeometry(0.14, h * 0.42, 0.1), darkMetal);
+      neck.position.set(mx, mountY + h * 0.22, -d * 0.16);
+      const panelH = h * 0.68;
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(singleW, panelH, 0.09), darkMetal);
+      bezel.position.set(mx, mountY + h * 0.32 + panelH / 2, 0);
+      const scr = new THREE.Mesh(
+        new THREE.BoxGeometry(singleW * 0.95, panelH * 0.9, 0.04),
+        new THREE.MeshStandardMaterial({
+          color: customTex ? '#ffffff' : isNight ? '#bae6fd' : '#0f172a',
+          map: customTex || undefined,
+          emissive: customTex ? '#ffffff' : secColor,
+          emissiveMap: customTex || undefined,
+          emissiveIntensity: isNight ? 1.35 : 0.28,
+          roughness: 0.2,
+        })
+      );
+      scr.position.set(mx, mountY + h * 0.32 + panelH / 2, 0.05);
+      group.add(base, neck, bezel, scr);
+    }
+  } else if (item.type === 'floor_trim') {
+    const trimMat2 = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.45 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.78, d), trimMat2);
+    body.position.y = (h * 0.78) / 2;
+    const topMolding = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.22, d * 0.72), trimMat2);
+    topMolding.position.set(0, h * 0.89, -d * 0.1);
+    group.add(body, topMolding);
+  } else if (item.type === 'radiator') {
+    const radMat = new THREE.MeshStandardMaterial({
+      color: baseColor,
+      metalness: 0.35,
+      roughness: 0.45,
+    });
+    if (item.variant === 'modern') {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.88, d * 0.75), radMat);
+      panel.position.y = h * 0.52;
+      group.add(panel);
+    } else {
+      const fins = Math.max(6, Math.floor(item.width / 3));
+      for (let f = 0; f < fins; f++) {
+        const fx = -w * 0.46 + (f / (fins - 1)) * (w * 0.92);
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, h * 0.86, d * 0.9), radMat);
+        fin.position.set(fx, h * 0.52, 0);
+        group.add(fin);
+      }
+      const topPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, w * 0.96, 10), radMat);
+      topPipe.rotation.z = Math.PI / 2;
+      topPipe.position.y = h * 0.82;
+      const botPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, w * 0.96, 10), radMat);
+      botPipe.rotation.z = Math.PI / 2;
+      botPipe.position.y = h * 0.18;
+      const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.2, 8), brassMat);
+      valve.position.set(w / 2 + 0.08, h * 0.18, 0);
+      group.add(topPipe, botPipe, valve);
+    }
   }
 
   tagMesh(group);
@@ -1517,6 +1816,9 @@ export function bakeCatalogThumbnails(
       rotation: 0,
       color: spec.defaultColor,
       secondaryColor: spec.defaultSecondaryColor,
+      frameColor: spec.defaultFrameColor,
+      pillowColor: spec.defaultPillowColor,
+      tvSize: spec.defaultTvSize,
       variant: spec.defaultVariant,
       showAccents: true,
     });
@@ -1535,6 +1837,9 @@ export function bakeCatalogThumbnails(
           rotation: 0,
           color: spec.defaultColor,
           secondaryColor: spec.defaultSecondaryColor,
+          frameColor: spec.defaultFrameColor,
+          pillowColor: spec.defaultPillowColor,
+          tvSize: pr.tvSize ?? spec.defaultTvSize,
           variant: pr.variant ?? spec.defaultVariant,
           showAccents: true,
         });

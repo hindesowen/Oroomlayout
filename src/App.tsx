@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtmosphereSettings,
   DiagnosticNote,
+  FeatureNote,
   FurnitureCatalogItem,
   FurnitureItem,
   MeasureMark,
   Opening,
+  OverheadLabel,
   RoomState,
+  ScanReference,
   SnapIncrement,
   ToolMode,
   ViewMode,
@@ -14,6 +17,15 @@ import {
 } from './types/room';
 import { ROOM_PRESETS } from './data/catalog';
 import { analyzeRoom } from './engine/analyzer';
+import {
+  decodeRoomShareHash,
+  encodeRoomShareHash,
+  fetchGistRoom,
+  fetchRepoSharedRoom,
+  getActiveGistIdFromUrl,
+  getLastGistId,
+  getSavedGitHubToken,
+} from './engine/sync';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { DraggableWindow } from './components/DraggableWindow';
@@ -22,10 +34,12 @@ import { AssetBrowser } from './components/AssetBrowser';
 import { CustomizationBar } from './components/CustomizationBar';
 import { NotesPanel } from './components/NotesPanel';
 import { AtmospherePanel } from './components/AtmospherePanel';
+import { SyncModal } from './components/SyncModal';
 import {
   AlertTriangle,
   Box,
   CheckCircle2,
+  Cloud,
   Columns2,
   Compass,
   Layers,
@@ -37,6 +51,7 @@ import {
   Ruler,
   SlidersHorizontal,
   Sun,
+  Type,
   Undo2,
   X,
   XCircle,
@@ -100,10 +115,40 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(
     () => room.furniture[0]?.id ?? null
   );
-  const [selectedKind, setSelectedKind] = useState<'furniture' | 'wall' | 'opening' | null>(
-    () => (room.furniture[0] ? 'furniture' : null)
+  const [selectedKind, setSelectedKind] = useState<
+    'furniture' | 'wall' | 'opening' | 'label' | null
+  >(() => (room.furniture[0] ? 'furniture' : null));
+  const [activeNotesTab, setActiveNotesTab] = useState<
+    'all' | 'problem' | 'feng_shui' | 'requests'
+  >('all');
+
+  const [scanRef, setScanRef] = useState<ScanReference | null>(null);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [activeGistId, setActiveGistId] = useState<string | null>(
+    () => getActiveGistIdFromUrl() || getLastGistId() || null
   );
-  const [activeNotesTab, setActiveNotesTab] = useState<'all' | 'problem' | 'feng_shui'>('all');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const lastSyncedRef = useRef<string | null>(null);
+
+  const [winWidth, setWinWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+  const isMobile = winWidth <= 768;
+  const [mobileSheet, setMobileSheet] = useState<
+    null | 'scene' | 'assets' | 'inspector' | 'notes'
+  >(null);
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (isMobile && viewMode === 'split') {
+      setViewMode('2d');
+    }
+  }, [isMobile, viewMode]);
 
   // Freely movable / hideable window toggles & z-order
   const [showSceneWin, setShowSceneWin] = useState(true);
@@ -134,6 +179,76 @@ export function App() {
       // ignore quota errors
     }
   }, [room]);
+
+  // Universal startup load from #layout= share hash, ?gist= cloud room, or repo shared-room.json
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const hashRoom = await decodeRoomShareHash(window.location.hash);
+      if (!cancelled && hashRoom) {
+        setRoom(hashRoom);
+        return;
+      }
+
+      const urlGist = getActiveGistIdFromUrl();
+      if (urlGist) {
+        try {
+          const res = await fetchGistRoom(urlGist, getSavedGitHubToken());
+          if (!cancelled && res?.room) {
+            setRoom(res.room);
+            setActiveGistId(urlGist);
+            setLastSyncedAt(res.updatedAt);
+            lastSyncedRef.current = res.updatedAt;
+            return;
+          }
+        } catch {
+          // fall back
+        }
+      }
+
+      // If arriving fresh without local storage or share link, try ./shared-room.json
+      const hasLocal = Boolean(localStorage.getItem(STORAGE_KEY));
+      if (!hasLocal) {
+        const repoRoom = await fetchRepoSharedRoom();
+        if (!cancelled && repoRoom) {
+          setRoom(repoRoom);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Poll live GitHub Gist room every 5 seconds for cross-device collaboration
+  useEffect(() => {
+    if (!activeGistId) return;
+    const poll = async () => {
+      try {
+        const res = await fetchGistRoom(activeGistId, getSavedGitHubToken());
+        if (res?.room && res.updatedAt && res.updatedAt !== lastSyncedRef.current) {
+          lastSyncedRef.current = res.updatedAt;
+          setLastSyncedAt(res.updatedAt);
+          setRoom(res.room);
+        }
+      } catch {
+        // silent retry on transient network error
+      }
+    };
+    const timer = setInterval(poll, 5000);
+    return () => clearInterval(timer);
+  }, [activeGistId]);
+
+  // Keep URL hash updated gently when sharing via link (so copying the URL works across devices)
+  useEffect(() => {
+    if (activeGistId) return;
+    const t = setTimeout(async () => {
+      if (!window.location.hash.includes('layout=')) return;
+      const { hash } = await encodeRoomShareHash(room);
+      window.history.replaceState(null, '', hash);
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [room, activeGistId]);
 
   const analysis = useMemo(() => analyzeRoom(room), [room]);
 
@@ -212,7 +327,7 @@ export function App() {
   }, []);
 
   const handleSelect = useCallback(
-    (id: string | null, kind: 'furniture' | 'wall' | 'opening' | null) => {
+    (id: string | null, kind: 'furniture' | 'wall' | 'opening' | 'label' | null) => {
       setSelectedId(id);
       setSelectedKind(kind);
     },
@@ -299,6 +414,84 @@ export function App() {
     commitRoom((prev) => ({ ...prev, measurements: [] }));
   }, [commitRoom]);
 
+  const handleAddLabel = useCallback(
+    (x: number, y: number) => {
+      const lbl: OverheadLabel = {
+        id: makeId('lbl'),
+        x,
+        y,
+        text: 'Room Zone',
+        fontSize: 7,
+        color: '#0f172a',
+      };
+      commitRoom((prev) => ({ ...prev, labels: [...(prev.labels ?? []), lbl] }));
+      setSelectedId(lbl.id);
+      setSelectedKind('label');
+      if (isMobile) setMobileSheet('inspector');
+      else setShowInspectorWin(true);
+    },
+    [commitRoom, isMobile]
+  );
+
+  const handleUpdateLabel = useCallback((id: string, patch: Partial<OverheadLabel>) => {
+    setRoom((prev) => ({
+      ...prev,
+      labels: (prev.labels ?? []).map((l) => (l.id === id ? { ...l, ...patch } : l)),
+    }));
+  }, []);
+
+  const handleDeleteLabel = useCallback(
+    (id: string) => {
+      commitRoom((prev) => ({
+        ...prev,
+        labels: (prev.labels ?? []).filter((l) => l.id !== id),
+      }));
+      if (selectedId === id) {
+        setSelectedId(null);
+        setSelectedKind(null);
+      }
+    },
+    [commitRoom, selectedId]
+  );
+
+  const handleAddFeatureNote = useCallback(
+    (text: string) => {
+      const note: FeatureNote = {
+        id: makeId('req'),
+        text,
+        done: false,
+        createdAt: Date.now(),
+      };
+      commitRoom((prev) => ({
+        ...prev,
+        featureNotes: [note, ...(prev.featureNotes ?? [])],
+      }));
+    },
+    [commitRoom]
+  );
+
+  const handleToggleFeatureNote = useCallback(
+    (id: string) => {
+      commitRoom((prev) => ({
+        ...prev,
+        featureNotes: (prev.featureNotes ?? []).map((n) =>
+          n.id === id ? { ...n, done: !n.done } : n
+        ),
+      }));
+    },
+    [commitRoom]
+  );
+
+  const handleDeleteFeatureNote = useCallback(
+    (id: string) => {
+      commitRoom((prev) => ({
+        ...prev,
+        featureNotes: (prev.featureNotes ?? []).filter((n) => n.id !== id),
+      }));
+    },
+    [commitRoom]
+  );
+
   const handleAddFurniture = useCallback(
     (
       spec: FurnitureCatalogItem,
@@ -344,6 +537,9 @@ export function App() {
         rotation: 0,
         color: spec.defaultColor,
         secondaryColor: spec.defaultSecondaryColor,
+        frameColor: spec.defaultFrameColor,
+        pillowColor: spec.defaultPillowColor,
+        tvSize: spec.defaultTvSize,
         variant,
         showAccents: true,
         lightEnabled: spec.defaultLightEnabled,
@@ -353,10 +549,11 @@ export function App() {
       commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
       setSelectedId(item.id);
       setSelectedKind('furniture');
-      setShowInspectorWin(true);
+      if (isMobile) setMobileSheet(null);
+      else setShowInspectorWin(true);
       setTool('select');
     },
-    [room.walls, room.furniture.length, commitRoom]
+    [room.walls, room.furniture.length, commitRoom, isMobile]
   );
 
   const handleDeleteFurniture = useCallback(
@@ -471,6 +668,7 @@ export function App() {
         if (selectedKind === 'furniture' && selectedId) handleDeleteFurniture(selectedId);
         else if (selectedKind === 'opening' && selectedId) handleDeleteOpening(selectedId);
         else if (selectedKind === 'wall' && selectedId) handleDeleteWall(selectedId);
+        else if (selectedKind === 'label' && selectedId) handleDeleteLabel(selectedId);
         return;
       }
 
@@ -513,6 +711,7 @@ export function App() {
     handleDeleteFurniture,
     handleDeleteOpening,
     handleDeleteWall,
+    handleDeleteLabel,
     handleUpdateFurniture,
   ]);
 
@@ -525,10 +724,10 @@ export function App() {
     { label: 'Off', value: 0 },
   ];
 
-  const winWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  const effectiveViewMode: ViewMode = isMobile && viewMode === 'split' ? '2d' : viewMode;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isMobile ? 'is-mobile' : ''}`}>
       {/* Kavelight-Style Floating Top Bar */}
       <header className="topbar">
         <div className="toolbar-group">
@@ -536,13 +735,15 @@ export function App() {
             <span className="brand-dot" />
             <span>RoomCraft</span>
           </div>
-          <input
-            className="room-title-input"
-            type="text"
-            value={room.name}
-            onChange={(e) => setRoom((prev) => ({ ...prev, name: e.target.value }))}
-            aria-label="Room name"
-          />
+          {!isMobile && (
+            <input
+              className="room-title-input"
+              type="text"
+              value={room.name}
+              onChange={(e) => setRoom((prev) => ({ ...prev, name: e.target.value }))}
+              aria-label="Room name"
+            />
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -552,95 +753,113 @@ export function App() {
           >
             <Undo2 size={14} />
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={handleRedo}
-            disabled={future.length === 0}
-            title="Redo (Cmd/Ctrl+Shift+Z)"
-          >
-            <Redo2 size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => handleLoadPreset('ref-bedroom')}
-            title="Reset to 10'×14' Default Room"
-          >
-            <RotateCcw size={14} />
-          </button>
-        </div>
-
-        {/* Snap + Measure + Atmosphere */}
-        <div className="toolbar-group">
-          <div className="snap-bar" title="Snap precision (Alt for free drag, Arrows to nudge)">
-            <span className="snap-label">Snap</span>
-            {snapOptions.map((opt) => (
+          {!isMobile && (
+            <>
               <button
-                key={opt.label}
                 type="button"
-                className={`snap-pill ${snap === opt.value ? 'active' : ''}`}
-                onClick={() => setSnap(opt.value)}
+                className="icon-btn"
+                onClick={handleRedo}
+                disabled={future.length === 0}
+                title="Redo (Cmd/Ctrl+Shift+Z)"
               >
-                {opt.label}
+                <Redo2 size={14} />
               </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className={`toggle-chip ${smartAlign ? 'active' : ''}`}
-            onClick={() => setSmartAlign((v) => !v)}
-            title="Smart Edge & Wall Alignment"
-          >
-            <Magnet size={13} />
-            <span>Align</span>
-          </button>
-
-          <button
-            type="button"
-            className={`toggle-chip ${tool === 'measure' ? 'active' : ''}`}
-            onClick={() => setTool(tool === 'measure' ? 'select' : 'measure')}
-            title="Measure distance and leave markings on overhead plan"
-          >
-            <Ruler size={13} />
-            <span>Measure</span>
-          </button>
-
-          <button
-            type="button"
-            className={`toggle-chip ${showAtmosphereWin ? 'active' : ''}`}
-            onClick={() => {
-              setShowAtmosphereWin((v) => !v);
-              bringToFront('atmosphere');
-            }}
-            title="3D Atmosphere & Studio Lighting"
-          >
-            <Sun size={13} />
-            <span>Atmosphere</span>
-          </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => handleLoadPreset('ref-bedroom')}
+                title="Reset to 10'×14' Default Room"
+              >
+                <RotateCcw size={14} />
+              </button>
+            </>
+          )}
         </div>
+
+        {/* Snap + Measure + Atmosphere (hidden on compact mobile phones) */}
+        {!isMobile && (
+          <div className="toolbar-group">
+            <div className="snap-bar" title="Snap precision (Alt for free drag, Arrows to nudge)">
+              <span className="snap-label">Snap</span>
+              {snapOptions.map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  className={`snap-pill ${snap === opt.value ? 'active' : ''}`}
+                  onClick={() => setSnap(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className={`toggle-chip ${smartAlign ? 'active' : ''}`}
+              onClick={() => setSmartAlign((v) => !v)}
+              title="Smart Edge & Wall Alignment"
+            >
+              <Magnet size={13} />
+              <span>Align</span>
+            </button>
+
+            <button
+              type="button"
+              className={`toggle-chip ${tool === 'measure' ? 'active' : ''}`}
+              onClick={() => setTool(tool === 'measure' ? 'select' : 'measure')}
+              title="Measure distance and leave markings on overhead plan"
+            >
+              <Ruler size={13} />
+              <span>Measure</span>
+            </button>
+
+            <button
+              type="button"
+              className={`toggle-chip ${tool === 'add_text' ? 'active' : ''}`}
+              onClick={() => setTool(tool === 'add_text' ? 'select' : 'add_text')}
+              title="Add Text Label to overhead plan"
+            >
+              <Type size={13} />
+              <span>Text</span>
+            </button>
+
+            <button
+              type="button"
+              className={`toggle-chip ${showAtmosphereWin ? 'active' : ''}`}
+              onClick={() => {
+                setShowAtmosphereWin((v) => !v);
+                bringToFront('atmosphere');
+              }}
+              title="3D Atmosphere & Studio Lighting"
+            >
+              <Sun size={13} />
+              <span>Atmosphere</span>
+            </button>
+          </div>
+        )}
 
         {/* View Mode + Kavelight Panel Launchers */}
         <div className="toolbar-group">
           <div className="view-tabs">
             <button
               type="button"
-              className={viewMode === '2d' ? 'active' : ''}
+              className={effectiveViewMode === '2d' ? 'active' : ''}
               onClick={() => setViewMode('2d')}
             >
-              <Layers size={13} /> Overhead
+              <Layers size={13} /> {isMobile ? '2D' : 'Overhead'}
             </button>
+            {!isMobile && (
+              <button
+                type="button"
+                className={effectiveViewMode === 'split' ? 'active' : ''}
+                onClick={() => setViewMode('split')}
+              >
+                <Columns2 size={13} /> Split
+              </button>
+            )}
             <button
               type="button"
-              className={viewMode === 'split' ? 'active' : ''}
-              onClick={() => setViewMode('split')}
-            >
-              <Columns2 size={13} /> Split
-            </button>
-            <button
-              type="button"
-              className={viewMode === '3d' ? 'active' : ''}
+              className={effectiveViewMode === '3d' ? 'active' : ''}
               onClick={() => setViewMode('3d')}
             >
               <Box size={13} /> 3D
@@ -649,81 +868,95 @@ export function App() {
 
           <button
             type="button"
-            className={`kave-action-pill ${showAssetsWin ? 'active' : ''}`}
-            onClick={() => {
-              setShowAssetsWin((v) => !v);
-              bringToFront('assets');
-            }}
+            className={`toggle-chip ${activeGistId ? 'active' : ''}`}
+            onClick={() => setShowSyncModal(true)}
+            title="Live Cross-Device Sync & Shareable Link"
           >
-            <Plus size={13} /> Assets
+            <Cloud size={13} />
+            <span>{isMobile ? 'Sync' : activeGistId ? 'Live Sync' : 'Share'}</span>
           </button>
 
-          <button
-            type="button"
-            className={`icon-btn ${showSceneWin ? 'active-ring' : ''}`}
-            onClick={() => {
-              setShowSceneWin((v) => !v);
-              bringToFront('scene');
-            }}
-            title="Toggle Scene & Build Panel"
-          >
-            <PanelLeft size={14} />
-          </button>
+          {!isMobile && (
+            <>
+              <button
+                type="button"
+                className={`kave-action-pill ${showAssetsWin ? 'active' : ''}`}
+                onClick={() => {
+                  setShowAssetsWin((v) => !v);
+                  bringToFront('assets');
+                }}
+              >
+                <Plus size={13} /> Assets
+              </button>
 
-          <button
-            type="button"
-            className={`icon-btn ${showInspectorWin ? 'active-ring' : ''}`}
-            onClick={() => {
-              setShowInspectorWin((v) => !v);
-              bringToFront('inspector');
-            }}
-            title="Toggle Customize Panel"
-          >
-            <SlidersHorizontal size={14} />
-          </button>
+              <button
+                type="button"
+                className={`icon-btn ${showSceneWin ? 'active-ring' : ''}`}
+                onClick={() => {
+                  setShowSceneWin((v) => !v);
+                  bringToFront('scene');
+                }}
+                title="Toggle Scene & Build Panel"
+              >
+                <PanelLeft size={14} />
+              </button>
 
-          <button
-            type="button"
-            className={`top-alert-btn ${
-              !showNotesWin
-                ? 'muted'
-                : analysis.problemCount > 0
-                ? ''
-                : analysis.warningCount > 0
-                ? 'warn'
-                : 'ok'
-            }`}
-            onClick={() => {
-              setShowNotesWin((v) => !v);
-              bringToFront('notes');
-            }}
-            title={showNotesWin ? 'Hide Notes & Errors Panel' : 'Show Notes & Errors Panel'}
-          >
-            {!showNotesWin ? (
-              <>
-                <AlertTriangle size={13} /> Notes Off
-              </>
-            ) : analysis.problemCount > 0 ? (
-              <>
-                <XCircle size={13} /> {analysis.problemCount + analysis.warningCount}
-              </>
-            ) : analysis.warningCount > 0 ? (
-              <>
-                <AlertTriangle size={13} /> {analysis.warningCount}
-              </>
-            ) : (
-              <>
-                <CheckCircle2 size={13} /> Clear
-              </>
-            )}
-          </button>
+              <button
+                type="button"
+                className={`icon-btn ${showInspectorWin ? 'active-ring' : ''}`}
+                onClick={() => {
+                  setShowInspectorWin((v) => !v);
+                  bringToFront('inspector');
+                }}
+                title="Toggle Customize Panel"
+              >
+                <SlidersHorizontal size={14} />
+              </button>
+
+              <button
+                type="button"
+                className={`top-alert-btn ${
+                  !showNotesWin
+                    ? 'muted'
+                    : analysis.problemCount > 0
+                    ? ''
+                    : analysis.warningCount > 0
+                    ? 'warn'
+                    : 'ok'
+                }`}
+                onClick={() => {
+                  setShowNotesWin((v) => !v);
+                  bringToFront('notes');
+                }}
+                title={showNotesWin ? 'Hide Notes & Errors Panel' : 'Show Notes & Errors Panel'}
+              >
+                {!showNotesWin ? (
+                  <>
+                    <AlertTriangle size={13} /> Notes Off
+                  </>
+                ) : analysis.problemCount > 0 ? (
+                  <>
+                    <XCircle size={13} /> {analysis.problemCount + analysis.warningCount}
+                  </>
+                ) : analysis.warningCount > 0 ? (
+                  <>
+                    <AlertTriangle size={13} /> {analysis.warningCount}
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={13} /> Clear
+                  </>
+                )}
+              </button>
+            </>
+          )}
         </div>
       </header>
 
       {/* Full-bleed 2D / 3D Stage */}
       <div className="workspace-body">
         <main className="center-stage">
-          {(viewMode === '2d' || viewMode === 'split') && (
+          {(effectiveViewMode === '2d' || effectiveViewMode === 'split') && (
             <div className="pane-2d">
               <Canvas2D
                 room={room}
@@ -735,18 +968,27 @@ export function App() {
                 selectedKind={selectedKind}
                 pendingOpeningConfig={pendingOpeningConfig}
                 defaultWallHeight={defaultWallHeight}
-                safeInsets={{
-                  left: showSceneWin ? 268 : 16,
-                  right: viewMode === '2d' && (showInspectorWin || showNotesWin) ? 310 : 16,
-                  top: 66,
-                  bottom: 18,
-                }}
+                safeInsets={
+                  isMobile
+                    ? { left: 10, right: 10, top: 56, bottom: 72 }
+                    : {
+                        left: showSceneWin ? 268 : 16,
+                        right:
+                          effectiveViewMode === '2d' && (showInspectorWin || showNotesWin)
+                            ? 310
+                            : 16,
+                        top: 66,
+                        bottom: 18,
+                      }
+                }
                 onSelect={handleSelect}
                 onUpdateFurniture={handleUpdateFurniture}
                 onUpdateWall={handleUpdateWall}
                 onUpdateOpening={handleUpdateOpening}
                 onAddWall={handleAddWall}
                 onAddOpening={handleAddOpening}
+                onAddLabel={handleAddLabel}
+                onUpdateLabel={handleUpdateLabel}
                 onAddMeasurement={handleAddMeasurement}
                 onDeleteMeasurement={handleDeleteMeasurement}
                 onClearMeasurements={handleClearMeasurements}
@@ -755,9 +997,9 @@ export function App() {
             </div>
           )}
 
-          {viewMode === 'split' && <div className="pane-divider" />}
+          {effectiveViewMode === 'split' && <div className="pane-divider" />}
 
-          {(viewMode === '3d' || viewMode === 'split') && (
+          {(effectiveViewMode === '3d' || effectiveViewMode === 'split') && (
             <div className="pane-3d">
               <Viewport3D
                 room={room}
@@ -765,20 +1007,25 @@ export function App() {
                 atmosphere={atmosphere}
                 onChangeAtmosphere={(patch) => setAtmosphere((prev) => ({ ...prev, ...patch }))}
                 selectedId={selectedId}
-                selectedKind={selectedKind}
-                safeInsets={{
-                  left: viewMode === '3d' && showSceneWin ? 268 : 16,
-                  right: showInspectorWin || showNotesWin ? 310 : 16,
-                  top: 66,
-                  bottom: 18,
-                }}
+                selectedKind={selectedKind === 'label' ? null : selectedKind}
+                scanRef={scanRef}
+                safeInsets={
+                  isMobile
+                    ? { left: 10, right: 10, top: 56, bottom: 72 }
+                    : {
+                        left: effectiveViewMode === '3d' && showSceneWin ? 268 : 16,
+                        right: showInspectorWin || showNotesWin ? 310 : 16,
+                        top: 66,
+                        bottom: 18,
+                      }
+                }
                 onSelect={handleSelect}
               />
             </div>
           )}
 
-          {/* Floating Problem / Feng Shui Alert Pop-ups (only when Notes panel is visible) */}
-          {showNotesWin && popups.length > 0 && (
+          {/* Floating Problem / Feng Shui Alert Pop-ups (desktop only when Notes panel is visible) */}
+          {!isMobile && showNotesWin && popups.length > 0 && (
             <div className="popup-stack">
               {popups.map((note) => (
                 <div
@@ -818,8 +1065,8 @@ export function App() {
           )}
         </main>
 
-        {/* Freely Movable Floating Panels */}
-        {showSceneWin && (
+        {/* Desktop Freely Movable Floating Panels */}
+        {!isMobile && showSceneWin && (
           <DraggableWindow
             title="Scene & Build"
             icon={<PanelLeft size={13} />}
@@ -843,11 +1090,13 @@ export function App() {
               onSelect={handleSelect}
               onLoadPreset={handleLoadPreset}
               onQuickRectRoom={handleQuickRectRoom}
+              scanRef={scanRef}
+              onChangeScanRef={setScanRef}
             />
           </DraggableWindow>
         )}
 
-        {showAssetsWin && (
+        {!isMobile && showAssetsWin && (
           <DraggableWindow
             title="3D Asset Library"
             icon={<Box size={13} />}
@@ -863,7 +1112,7 @@ export function App() {
           </DraggableWindow>
         )}
 
-        {showAtmosphereWin && (
+        {!isMobile && showAtmosphereWin && (
           <DraggableWindow
             title="Atmosphere & Lighting"
             icon={<Sun size={13} />}
@@ -883,7 +1132,7 @@ export function App() {
           </DraggableWindow>
         )}
 
-        {showInspectorWin && (
+        {!isMobile && showInspectorWin && (
           <DraggableWindow
             title="Customize"
             icon={<SlidersHorizontal size={13} />}
@@ -909,11 +1158,13 @@ export function App() {
               onDeleteWall={handleDeleteWall}
               onUpdateOpening={handleUpdateOpening}
               onDeleteOpening={handleDeleteOpening}
+              onUpdateLabel={handleUpdateLabel}
+              onDeleteLabel={handleDeleteLabel}
             />
           </DraggableWindow>
         )}
 
-        {showNotesWin && (
+        {!isMobile && showNotesWin && (
           <DraggableWindow
             title="Notes & Errors"
             icon={<Compass size={13} />}
@@ -931,8 +1182,158 @@ export function App() {
               activeNotesTab={activeNotesTab}
               onChangeNotesTab={setActiveNotesTab}
               onSelect={handleSelect}
+              featureNotes={room.featureNotes ?? []}
+              onAddFeatureNote={handleAddFeatureNote}
+              onToggleFeatureNote={handleToggleFeatureNote}
+              onDeleteFeatureNote={handleDeleteFeatureNote}
             />
           </DraggableWindow>
+        )}
+
+        {/* Simplified Mobile Dock & Single Compact Bottom Drawer */}
+        {isMobile && (
+          <>
+            {mobileSheet && (
+              <div className="mobile-drawer glass-card">
+                <div className="mobile-drawer-head">
+                  <strong>
+                    {mobileSheet === 'assets'
+                      ? 'Add Item'
+                      : mobileSheet === 'scene'
+                      ? 'Walls, Labels & 3D Scan'
+                      : mobileSheet === 'inspector'
+                      ? 'Customize Selected'
+                      : 'Notes & Feature Requests'}
+                  </strong>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setMobileSheet(null)}
+                    aria-label="Close drawer"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="mobile-drawer-body">
+                  {mobileSheet === 'assets' && (
+                    <AssetBrowser onAddFurniture={handleAddFurniture} />
+                  )}
+                  {mobileSheet === 'scene' && (
+                    <SceneBuildPanel
+                      room={room}
+                      tool={tool}
+                      onSetTool={(t) => {
+                        setTool(t);
+                        if (t !== 'select') setMobileSheet(null);
+                      }}
+                      defaultWallHeight={defaultWallHeight}
+                      onChangeDefaultWallHeight={setDefaultWallHeight}
+                      pendingOpeningConfig={pendingOpeningConfig}
+                      onChangePendingOpening={setPendingOpeningConfig}
+                      selectedId={selectedId}
+                      onSelect={handleSelect}
+                      onLoadPreset={handleLoadPreset}
+                      onQuickRectRoom={handleQuickRectRoom}
+                      scanRef={scanRef}
+                      onChangeScanRef={setScanRef}
+                    />
+                  )}
+                  {mobileSheet === 'inspector' && (
+                    <CustomizationBar
+                      room={room}
+                      analysis={analysis}
+                      selectedId={selectedId}
+                      selectedKind={selectedKind}
+                      onUpdateRoom={handleUpdateRoom}
+                      onUpdateFurniture={handleUpdateFurniture}
+                      onDeleteFurniture={handleDeleteFurniture}
+                      onDuplicateFurniture={handleDuplicateFurniture}
+                      onUpdateWall={handleUpdateWall}
+                      onDeleteWall={handleDeleteWall}
+                      onUpdateOpening={handleUpdateOpening}
+                      onDeleteOpening={handleDeleteOpening}
+                      onUpdateLabel={handleUpdateLabel}
+                      onDeleteLabel={handleDeleteLabel}
+                    />
+                  )}
+                  {mobileSheet === 'notes' && (
+                    <NotesPanel
+                      analysis={analysis}
+                      activeNotesTab={activeNotesTab}
+                      onChangeNotesTab={setActiveNotesTab}
+                      onSelect={(id, kind) => {
+                        handleSelect(id, kind);
+                        setMobileSheet(null);
+                      }}
+                      featureNotes={room.featureNotes ?? []}
+                      onAddFeatureNote={handleAddFeatureNote}
+                      onToggleFeatureNote={handleToggleFeatureNote}
+                      onDeleteFeatureNote={handleDeleteFeatureNote}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            <nav className="mobile-dock" aria-label="Mobile controls">
+              <button
+                type="button"
+                className={mobileSheet === 'assets' ? 'active' : ''}
+                onClick={() => setMobileSheet((s) => (s === 'assets' ? null : 'assets'))}
+              >
+                <Plus size={16} />
+                <span>Add</span>
+              </button>
+              <button
+                type="button"
+                className={mobileSheet === 'scene' ? 'active' : ''}
+                onClick={() => setMobileSheet((s) => (s === 'scene' ? null : 'scene'))}
+              >
+                <PanelLeft size={16} />
+                <span>Build</span>
+              </button>
+              <button
+                type="button"
+                className={mobileSheet === 'inspector' ? 'active' : ''}
+                onClick={() => setMobileSheet((s) => (s === 'inspector' ? null : 'inspector'))}
+              >
+                <SlidersHorizontal size={16} />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                className={mobileSheet === 'notes' ? 'active' : ''}
+                onClick={() => setMobileSheet((s) => (s === 'notes' ? null : 'notes'))}
+              >
+                <Compass size={16} />
+                <span>Notes</span>
+              </button>
+            </nav>
+          </>
+        )}
+
+        {showSyncModal && (
+          <SyncModal
+            room={room}
+            activeGistId={activeGistId}
+            lastSyncedAt={lastSyncedAt}
+            onClose={() => setShowSyncModal(false)}
+            onApplySyncedRoom={(next, gistId, updatedAt) => {
+              setRoom(next);
+              if (gistId) setActiveGistId(gistId);
+              if (updatedAt) {
+                setLastSyncedAt(updatedAt);
+                lastSyncedRef.current = updatedAt;
+              }
+            }}
+            onSetActiveGist={(gistId, updatedAt) => {
+              setActiveGistId(gistId);
+              if (updatedAt !== undefined) {
+                setLastSyncedAt(updatedAt);
+                lastSyncedRef.current = updatedAt;
+              }
+            }}
+          />
         )}
       </div>
     </div>

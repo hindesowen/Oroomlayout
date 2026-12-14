@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { AtmosphereSettings, RoomState } from '../types/room';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { AtmosphereSettings, RoomState, ScanReference } from '../types/room';
 import { extractRoomPolygons } from '../engine/geometry';
 import { AnalysisResult } from '../engine/analyzer';
 import {
@@ -23,7 +25,15 @@ interface Viewport3DProps {
   selectedKind: 'furniture' | 'wall' | 'opening' | null;
   safeInsets?: { left: number; right: number; top: number; bottom: number };
   onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | null) => void;
+  scanRef?: ScanReference | null;
 }
+
+const SCAN_UNIT_TO_THREE: Record<ScanReference['unit'], number> = {
+  m: 39.3701 * S,
+  ft: 1,
+  cm: 0.393701 * S,
+  in: S,
+};
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
   room,
@@ -34,6 +44,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   selectedKind,
   safeInsets = { left: 16, right: 16, top: 64, bottom: 16 },
   onSelect,
+  scanRef = null,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -41,6 +52,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const worldGroupRef = useRef<THREE.Group | null>(null);
+  const scanGroupRef = useRef<THREE.Group | null>(null);
+  const scanRootRef = useRef<THREE.Object3D | null>(null);
   const sunRef = useRef<THREE.DirectionalLight | null>(null);
   const hemiRef = useRef<THREE.HemisphereLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -181,6 +194,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const worldGroup = new THREE.Group();
     scene.add(worldGroup);
     worldGroupRef.current = worldGroup;
+
+    const scanGroup = new THREE.Group();
+    scene.add(scanGroup);
+    scanGroupRef.current = scanGroup;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -448,6 +465,113 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       );
     }
   }, [room, analysis, selectedId, selectedKind, textures, roomMetrics, texVersion, isRealistic, isNight]);
+
+  // Load 3D apartment scan (.obj / .glb / .gltf) into scanGroupRef when URL changes
+  useEffect(() => {
+    const scanGroup = scanGroupRef.current;
+    if (!scanGroup) return;
+
+    while (scanGroup.children.length > 0) {
+      scanGroup.remove(scanGroup.children[0]);
+    }
+    scanRootRef.current = null;
+
+    if (!scanRef?.url) return;
+
+    let cancelled = false;
+    const attachModel = (obj: THREE.Object3D) => {
+      if (cancelled) return;
+      // Center scan horizontally around its bounding box center and ground floor to Y=0
+      const box = new THREE.Box3().setFromObject(obj);
+      if (!box.isEmpty()) {
+        const center = box.getCenter(new THREE.Vector3());
+        obj.position.set(-center.x, -box.min.y, -center.z);
+      }
+      const pivot = new THREE.Group();
+      pivot.add(obj);
+      pivot.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          m.receiveShadow = true;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          mats.forEach((mat) => {
+            if (!mat) return;
+            mat.side = THREE.DoubleSide;
+          });
+        }
+      });
+      scanGroup.add(pivot);
+      scanRootRef.current = pivot;
+      // Apply current transform immediately after load
+      const unitScale = SCAN_UNIT_TO_THREE[scanRef.unit] * (scanRef.scaleMultiplier || 1);
+      pivot.scale.setScalar(unitScale);
+      pivot.rotation.y = (scanRef.rotationY * Math.PI) / 180;
+      pivot.position.set(
+        roomMetrics.x + scanRef.offsetX * S,
+        scanRef.offsetY * S,
+        roomMetrics.z + scanRef.offsetZ * S
+      );
+      scanGroup.visible = scanRef.visible;
+      pivot.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          mats.forEach((mat) => {
+            if (!mat) return;
+            mat.transparent = scanRef.opacity < 0.99;
+            mat.opacity = scanRef.opacity;
+            mat.depthWrite = scanRef.opacity >= 0.98;
+            mat.needsUpdate = true;
+          });
+        }
+      });
+    };
+
+    if (scanRef.format === 'obj') {
+      const loader = new OBJLoader();
+      loader.load(scanRef.url, attachModel, undefined, (err) => {
+        console.error('Failed to load OBJ scan', err);
+      });
+    } else {
+      const loader = new GLTFLoader();
+      loader.load(scanRef.url, (gltf) => attachModel(gltf.scene), undefined, (err) => {
+        console.error('Failed to load GLTF/GLB scan', err);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scanRef?.url, scanRef?.format]);
+
+  // Apply scan sizing, offset, rotation, visibility & opacity live without re-loading
+  useEffect(() => {
+    const scanGroup = scanGroupRef.current;
+    const pivot = scanRootRef.current;
+    if (!scanGroup || !pivot || !scanRef) return;
+    scanGroup.visible = scanRef.visible;
+    const unitScale = SCAN_UNIT_TO_THREE[scanRef.unit] * (scanRef.scaleMultiplier || 1);
+    pivot.scale.setScalar(unitScale);
+    pivot.rotation.y = (scanRef.rotationY * Math.PI) / 180;
+    pivot.position.set(
+      roomMetrics.x + scanRef.offsetX * S,
+      scanRef.offsetY * S,
+      roomMetrics.z + scanRef.offsetZ * S
+    );
+    pivot.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const m = child as THREE.Mesh;
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        mats.forEach((mat) => {
+          if (!mat) return;
+          mat.transparent = scanRef.opacity < 0.99;
+          mat.opacity = scanRef.opacity;
+          mat.depthWrite = scanRef.opacity >= 0.98;
+          mat.needsUpdate = true;
+        });
+      }
+    });
+  }, [scanRef, roomMetrics]);
 
   const setCameraPreset = (preset: 'iso' | 'eye' | 'top') => {
     const cam = cameraRef.current;
