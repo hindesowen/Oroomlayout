@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CATEGORY_LABELS, FURNITURE_CATALOG } from '../data/catalog';
 import { FurnitureCatalogItem, FurnitureCategory } from '../types/room';
-import { bakeCatalogThumbnails, createProceduralTextures } from '../engine/furniture3D';
+import { getCachedThumbnails, scheduleLazyThumbnails } from '../engine/furniture3D';
 import { Plus, Search } from 'lucide-react';
 
 interface AssetBrowserProps {
@@ -23,11 +23,22 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ onAddFurniture }) =>
   const [category, setCategory] = useState<FurnitureCategory | 'all'>('all');
   const [query, setQuery] = useState('');
   const [expandedType, setExpandedType] = useState<string | null>(null);
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>(() => ({
+    ...getCachedThumbnails(),
+  }));
 
-  const thumbnails = useMemo(() => {
-    const tex = createProceduralTextures();
-    return bakeCatalogThumbnails(FURNITURE_CATALOG, tex);
-  }, []);
+  const expandedSpec = useMemo(() => {
+    if (!expandedType) return null;
+    return (
+      FURNITURE_CATALOG.find(
+        (spec) => `${spec.category}-${spec.type}-${spec.defaultVariant || spec.label}` === expandedType
+      ) ?? null
+    );
+  }, [expandedType]);
+
+  useEffect(() => {
+    return scheduleLazyThumbnails(FURNITURE_CATALOG, expandedSpec, setThumbnails);
+  }, [expandedSpec]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

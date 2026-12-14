@@ -9,8 +9,9 @@ import { AnalysisResult } from '../engine/analyzer';
 import {
   buildFurnitureMesh,
   buildWallMeshes,
-  createProceduralTextures,
+  disposeObject3D,
   getCustomTexture,
+  getSharedTextures,
   S,
   WallMeshBundle,
 } from '../engine/furniture3D';
@@ -54,6 +55,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const worldGroupRef = useRef<THREE.Group | null>(null);
+  const structureGroupRef = useRef<THREE.Group | null>(null);
+  const furnitureGroupRef = useRef<THREE.Group | null>(null);
   const scanGroupRef = useRef<THREE.Group | null>(null);
   const scanRootRef = useRef<THREE.Object3D | null>(null);
   const sunRef = useRef<THREE.DirectionalLight | null>(null);
@@ -62,6 +65,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const warmBounceRef = useRef<THREE.PointLight | null>(null);
   const wallBundlesRef = useRef<WallMeshBundle[]>([]);
   const ceilingGroupRef = useRef<THREE.Group | null>(null);
+  const structureCeilingGroupRef = useRef<THREE.Group | null>(null);
+  const padCeilingGroupRef = useRef<THREE.Group | null>(null);
+  const furnitureCacheRef = useRef<Map<string, { sig: string; mesh: THREE.Group }>>(new Map());
+  const padCeilingSigRef = useRef<string>('');
   const [cutawayWalls, setCutawayWalls] = useState(true);
   const cutawayRef = useRef(true);
   const [eyeMode, setEyeMode] = useState(false);
@@ -122,7 +129,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   }, [safeInsets]);
 
-  const textures = useMemo(() => createProceduralTextures(), []);
+  const textures = useMemo(() => getSharedTextures(), []);
 
   const roomMetrics = useMemo(() => {
     const xs: number[] = [];
@@ -232,10 +239,26 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     scene.add(worldGroup);
     worldGroupRef.current = worldGroup;
 
+    const structureGroup = new THREE.Group();
+    worldGroup.add(structureGroup);
+    structureGroupRef.current = structureGroup;
+
+    const furnitureGroup = new THREE.Group();
+    worldGroup.add(furnitureGroup);
+    furnitureGroupRef.current = furnitureGroup;
+
     const ceilingGroup = new THREE.Group();
     ceilingGroup.visible = eyeModeRef.current;
     scene.add(ceilingGroup);
     ceilingGroupRef.current = ceilingGroup;
+
+    const structureCeilingGroup = new THREE.Group();
+    ceilingGroup.add(structureCeilingGroup);
+    structureCeilingGroupRef.current = structureCeilingGroup;
+
+    const padCeilingGroup = new THREE.Group();
+    ceilingGroup.add(padCeilingGroup);
+    padCeilingGroupRef.current = padCeilingGroup;
 
     const scanGroup = new THREE.Group();
     scene.add(scanGroup);
@@ -397,6 +420,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       renderer.domElement.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      disposeObject3D(worldGroup);
+      disposeObject3D(ceilingGroup);
+      disposeObject3D(scanGroup);
+      furnitureCacheRef.current.clear();
+      padCeilingSigRef.current = '';
       controls.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
@@ -483,18 +511,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const isRealistic = atmosphere.lightingMode === 'realistic';
   const isNight = isRealistic && atmosphere.timeOfDay === 'night';
 
-  useEffect(() => {
-    const worldGroup = worldGroupRef.current;
-    const ceilingGroup = ceilingGroupRef.current;
-    if (!worldGroup) return;
+  const selectedWallId = selectedKind === 'wall' ? selectedId : null;
+  const hasAnySceneContent = room.walls.length > 0 || room.furniture.length > 0;
+  const maxWallHeight = useMemo(
+    () => (room.walls.length > 0 ? Math.max(...room.walls.map((w) => w.height)) * S : 96 * S),
+    [room.walls]
+  );
 
-    while (worldGroup.children.length > 0) {
-      worldGroup.remove(worldGroup.children[0]);
-    }
-    if (ceilingGroup) {
-      while (ceilingGroup.children.length > 0) {
-        ceilingGroup.remove(ceilingGroup.children[0]);
-      }
+  // Sync walls, floors, openings, and ceilings ONLY when structure/style changes (never on furniture drags)
+  useEffect(() => {
+    const structureGroup = structureGroupRef.current;
+    const structureCeilingGroup = structureCeilingGroupRef.current;
+    if (!structureGroup) return;
+
+    disposeObject3D(structureGroup);
+    structureGroup.clear();
+    if (structureCeilingGroup) {
+      disposeObject3D(structureCeilingGroup);
+      structureCeilingGroup.clear();
     }
     wallBundlesRef.current = [];
 
@@ -543,8 +577,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     });
 
     const polys = extractRoomPolygons(room.walls);
-    const maxWallHeight =
-      room.walls.length > 0 ? Math.max(...room.walls.map((w) => w.height)) * S : 96 * S;
 
     if (polys.length > 0) {
       for (const poly of polys) {
@@ -560,16 +592,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const floorMesh = new THREE.Mesh(geo, floorMat);
         floorMesh.receiveShadow = true;
         floorMesh.position.y = 0.005;
-        worldGroup.add(floorMesh);
+        structureGroup.add(floorMesh);
 
         // Visible plaster ceiling (appears automatically in Eye Walk mode!)
-        if (ceilingGroup) {
+        if (structureCeilingGroup) {
           const eyeCeilGeo = geo.clone();
           const eyeCeilMesh = new THREE.Mesh(eyeCeilGeo, eyeCeilingMat);
           eyeCeilMesh.receiveShadow = true;
           eyeCeilMesh.castShadow = isRealistic;
           eyeCeilMesh.position.y = maxWallHeight;
-          ceilingGroup.add(eyeCeilMesh);
+          structureCeilingGroup.add(eyeCeilMesh);
         }
 
         // Invisible ceiling for Realistic lighting when not in Eye mode: light enters ONLY through windows
@@ -578,28 +610,29 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           const ceilMesh = new THREE.Mesh(ceilGeo, shadowOnlyMat);
           ceilMesh.castShadow = true;
           ceilMesh.position.y = maxWallHeight;
-          worldGroup.add(ceilMesh);
+          structureGroup.add(ceilMesh);
         }
       }
-    } else if (room.walls.length > 0 || room.furniture.length > 0) {
-      const padW = Math.max(18, (roomMetrics as { spanX?: number }).spanX || 18);
-      const padD = Math.max(18, (roomMetrics as { spanZ?: number }).spanZ || 18);
+    } else if (hasAnySceneContent) {
+      const rc = roomCenterRef.current;
+      const padW = Math.max(18, (rc as { spanX?: number }).spanX || 18);
+      const padD = Math.max(18, (rc as { spanZ?: number }).spanZ || 18);
       const pad = new THREE.Mesh(new THREE.PlaneGeometry(padW, padD), floorMat);
       pad.rotation.x = -Math.PI / 2;
-      pad.position.set(roomMetrics.x, 0, roomMetrics.z);
+      pad.position.set(rc.x, 0, rc.z);
       pad.receiveShadow = true;
-      worldGroup.add(pad);
-      if (ceilingGroup) {
+      structureGroup.add(pad);
+      if (structureCeilingGroup) {
         const ceilPad = new THREE.Mesh(new THREE.PlaneGeometry(padW, padD), eyeCeilingMat);
         ceilPad.rotation.x = -Math.PI / 2;
-        ceilPad.position.set(roomMetrics.x, maxWallHeight, roomMetrics.z);
-        ceilingGroup.add(ceilPad);
+        ceilPad.position.set(rc.x, maxWallHeight, rc.z);
+        structureCeilingGroup.add(ceilPad);
       }
     }
 
     for (const wall of room.walls) {
       const wallOps = room.openings.filter((o) => o.wallId === wall.id);
-      const isSel = selectedKind === 'wall' && selectedId === wall.id;
+      const isSel = selectedWallId === wall.id;
       const bundle = buildWallMeshes(
         wall,
         wallOps,
@@ -613,42 +646,158 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         onTexReady
       );
       bundle.shadowGroup.visible = isRealistic;
-      worldGroup.add(bundle.root);
+      structureGroup.add(bundle.root);
       wallBundlesRef.current.push(bundle);
     }
+  }, [
+    room.walls,
+    room.openings,
+    room.floorColor,
+    room.floorImage,
+    selectedWallId,
+    hasAnySceneContent,
+    maxWallHeight,
+    textures,
+    texVersion,
+    isRealistic,
+    eyeMode,
+  ]);
+
+  // Incrementally sync furniture meshes: reuse geometries/materials on drags & rotations, dispose removed items, and cap night PointLights
+  useEffect(() => {
+    const furnitureGroup = furnitureGroupRef.current;
+    const padCeilingGroup = padCeilingGroupRef.current;
+    if (!furnitureGroup) return;
+
+    const onTexReady = () => setTexVersion((v) => v + 1);
+    const cache = furnitureCacheRef.current;
+    const seenIds = new Set<string>();
+    const padItems: typeof room.furniture = [];
 
     for (const item of room.furniture) {
+      seenIds.add(item.id);
+      if (item.type === 'floor_pad') padItems.push(item);
+
       const isSel = selectedKind === 'furniture' && selectedId === item.id;
       const hasErr = analysis.errorItemIds.has(item.id);
       const hasWarn = !hasErr && analysis.warningItemIds.has(item.id);
-      worldGroup.add(
-        buildFurnitureMesh(item, textures, isSel, hasErr, hasWarn, onTexReady, isNight)
-      );
-      // Matching ceiling over custom floor_pad slabs so Eye Walk Mode covers draggable floors too!
-      if (item.type === 'floor_pad' && ceilingGroup) {
-        const padCeil = new THREE.Mesh(
-          new THREE.PlaneGeometry(item.width * S, item.depth * S),
-          eyeCeilingMat
-        );
-        padCeil.rotation.order = 'YXZ';
-        padCeil.rotation.y = -(item.rotation * Math.PI) / 180;
-        padCeil.rotation.x = -Math.PI / 2;
-        padCeil.position.set(item.x * S, maxWallHeight, item.y * S);
-        padCeil.receiveShadow = true;
-        padCeil.castShadow = isRealistic;
-        ceilingGroup.add(padCeil);
+      const sig = [
+        item.type,
+        item.width,
+        item.depth,
+        item.height,
+        item.elevation ?? 0,
+        item.color ?? '',
+        item.secondaryColor ?? '',
+        item.frameColor ?? '',
+        item.pillowColor ?? '',
+        item.tvSize ?? '',
+        item.woodTexture ? 1 : 0,
+        item.variant ?? '',
+        item.customImage ?? '',
+        item.pipImage ?? '',
+        item.showAccents === false ? 0 : 1,
+        item.lightEnabled ? 1 : 0,
+        item.lightIntensity ?? '',
+        item.lightColor ?? '',
+        isSel ? 1 : 0,
+        hasErr ? 1 : 0,
+        hasWarn ? 1 : 0,
+        isNight ? 1 : 0,
+        texVersion,
+      ].join('|');
+
+      const cached = cache.get(item.id);
+      if (cached && cached.sig === sig) {
+        // Fast path: position / rotation update only (zero geometry rebuild)
+        cached.mesh.position.set(item.x * S, 0, item.y * S);
+        cached.mesh.rotation.y = -(item.rotation * Math.PI) / 180;
+      } else {
+        if (cached) {
+          furnitureGroup.remove(cached.mesh);
+          disposeObject3D(cached.mesh);
+        }
+        const mesh = buildFurnitureMesh(item, textures, isSel, hasErr, hasWarn, onTexReady, isNight);
+        furnitureGroup.add(mesh);
+        cache.set(item.id, { sig, mesh });
       }
     }
-  }, [room, analysis, selectedId, selectedKind, textures, roomMetrics, texVersion, isRealistic, isNight, eyeMode]);
+
+    // Remove & dispose deleted items
+    for (const [id, entry] of Array.from(cache.entries())) {
+      if (!seenIds.has(id)) {
+        furnitureGroup.remove(entry.mesh);
+        disposeObject3D(entry.mesh);
+        cache.delete(id);
+      }
+    }
+
+    // Cap active dynamic PointLights to keep WebGL shader compilation / fragment light uniforms smooth
+    const MAX_ACTIVE_POINT_LIGHTS = 8;
+    let activePointLights = 0;
+    furnitureGroup.traverse((obj) => {
+      if ((obj as THREE.PointLight).isPointLight) {
+        const pt = obj as THREE.PointLight;
+        const allowed = isNight && activePointLights < MAX_ACTIVE_POINT_LIGHTS;
+        pt.visible = allowed;
+        if (allowed) activePointLights += 1;
+      }
+    });
+
+    // Rebuild floor_pad ceilings only when floor slabs or ceiling height change
+    if (padCeilingGroup) {
+      const nextPadSig =
+        `${maxWallHeight}|${isRealistic ? 1 : 0}|` +
+        padItems
+          .map((p) => `${p.id}:${p.x}:${p.y}:${p.width}:${p.depth}:${p.rotation}`)
+          .join(';');
+      if (padCeilingSigRef.current !== nextPadSig) {
+        padCeilingSigRef.current = nextPadSig;
+        disposeObject3D(padCeilingGroup);
+        padCeilingGroup.clear();
+        if (padItems.length > 0) {
+          const padCeilMat = new THREE.MeshStandardMaterial({
+            color: '#f1f5f9',
+            map: textures.plaster,
+            roughness: 0.9,
+            side: THREE.DoubleSide,
+          });
+          for (const item of padItems) {
+            const padCeil = new THREE.Mesh(
+              new THREE.PlaneGeometry(item.width * S, item.depth * S),
+              padCeilMat
+            );
+            padCeil.rotation.order = 'YXZ';
+            padCeil.rotation.y = -(item.rotation * Math.PI) / 180;
+            padCeil.rotation.x = -Math.PI / 2;
+            padCeil.position.set(item.x * S, maxWallHeight, item.y * S);
+            padCeil.receiveShadow = true;
+            padCeil.castShadow = isRealistic;
+            padCeilingGroup.add(padCeil);
+          }
+        }
+      }
+    }
+  }, [
+    room.furniture,
+    analysis.errorItemIds,
+    analysis.warningItemIds,
+    selectedId,
+    selectedKind,
+    maxWallHeight,
+    textures,
+    texVersion,
+    isNight,
+    isRealistic,
+  ]);
 
   // Load 3D apartment scan (.obj / .glb / .gltf) into scanGroupRef when URL changes
   useEffect(() => {
     const scanGroup = scanGroupRef.current;
     if (!scanGroup) return;
 
-    while (scanGroup.children.length > 0) {
-      scanGroup.remove(scanGroup.children[0]);
-    }
+    disposeObject3D(scanGroup);
+    scanGroup.clear();
     scanRootRef.current = null;
 
     if (!scanRef?.url) return;

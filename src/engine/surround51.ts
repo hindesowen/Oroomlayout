@@ -24,13 +24,12 @@ function clampRayInsideRoom(
   origin: Vec2,
   dir: Vec2,
   desiredDist: number,
-  room: RoomState,
+  polys: Vec2[][],
   minBounds: Vec2,
   maxBounds: Vec2
 ): number {
-  const polys = extractRoomPolygons(room.walls);
   let best = desiredDist;
-  for (let d = desiredDist; d >= 28; d -= 4) {
+  for (let d = desiredDist; d >= 28; d -= 6) {
     const px = origin.x + dir.x * d;
     const py = origin.y + dir.y * d;
     const margin = 8;
@@ -54,6 +53,7 @@ function clampRayInsideRoom(
  * listening seat, oriented toward the TV/media display and bounded inside the room walls.
  */
 export function computeSurround51Plan(room: RoomState): SurroundLayoutPlan {
+  const polys = extractRoomPolygons(room.walls);
   const xs = room.walls.flatMap((w) => [w.x1, w.x2]);
   const ys = room.walls.flatMap((w) => [w.y1, w.y2]);
   const minB = { x: xs.length ? Math.min(...xs) : 0, y: ys.length ? Math.min(...ys) : 0 };
@@ -105,7 +105,7 @@ export function computeSurround51Plan(room: RoomState): SurroundLayoutPlan {
   const targets: SurroundTarget[] = specs.map((sp) => {
     const ang = frontAngleRad + (sp.deg * Math.PI) / 180;
     const dir = { x: Math.cos(ang), y: Math.sin(ang) };
-    const dist = clampRayInsideRoom(listener, dir, baseRadius * sp.distMult, room, minB, maxB);
+    const dist = clampRayInsideRoom(listener, dir, baseRadius * sp.distMult, polys, minB, maxB);
     const tx = Number((listener.x + dir.x * dist).toFixed(1));
     const ty = Number((listener.y + dir.y * dist).toFixed(1));
     // Speaker front (+Y local) points back toward listener: atan2(ly - ty, lx - tx) - 90deg

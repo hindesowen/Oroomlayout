@@ -229,6 +229,44 @@ export function createProceduralTextures(): ProceduralTextures {
   return { floorMap, floorBump, plaster, wood, weave, linen, rugPattern, metal };
 }
 
+let sharedTexturesSingleton: ProceduralTextures | null = null;
+const sharedTextureSet = new Set<THREE.Texture>();
+
+export function getSharedTextures(): ProceduralTextures {
+  if (!sharedTexturesSingleton) {
+    sharedTexturesSingleton = createProceduralTextures();
+    Object.values(sharedTexturesSingleton).forEach((t) => sharedTextureSet.add(t));
+  }
+  return sharedTexturesSingleton;
+}
+
+/** Disposes all BufferGeometries, Materials, and dynamically cloned textures inside an Object3D. */
+export function disposeObject3D(
+  root: THREE.Object3D,
+  sharedMaterials?: Set<THREE.Material>
+): void {
+  root.traverse((child) => {
+    const geom = (child as THREE.Mesh).geometry;
+    if (geom && typeof geom.dispose === 'function') {
+      geom.dispose();
+    }
+    const rawMat = (child as THREE.Mesh).material;
+    if (!rawMat) return;
+    const mats = Array.isArray(rawMat) ? rawMat : [rawMat];
+    for (const m of mats) {
+      if (!m || sharedMaterials?.has(m)) continue;
+      const std = m as THREE.MeshStandardMaterial;
+      if (std.map && !sharedTextureSet.has(std.map) && !Array.from(customTextureCache.values()).includes(std.map)) {
+        std.map.dispose();
+      }
+      if (std.bumpMap && !sharedTextureSet.has(std.bumpMap)) {
+        std.bumpMap.dispose();
+      }
+      m.dispose();
+    }
+  });
+}
+
 export interface WallMeshBundle {
   root: THREE.Group;
   fullGroup: THREE.Group;
@@ -1681,8 +1719,8 @@ export function buildFurnitureMesh(
       const lens = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.38, w * 0.38, 0.16, 24), glowMat);
       lens.position.y = mountY - 0.02;
       group.add(trim, lens);
-      if (isOn) {
-        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.8) * (isNight ? 3.2 : 0.45), 18, 1.5);
+      if (isOn && isNight) {
+        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.8) * 3.2, 18, 1.5);
         pt.position.set(0, mountY - 0.6, 0);
         group.add(pt);
       }
@@ -1695,8 +1733,8 @@ export function buildFurnitureMesh(
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(w * 0.22, 16, 16), glowMat);
       bulb.position.y = mountY + h * 0.3;
       group.add(cord, dome, bulb);
-      if (isOn) {
-        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.75) * (isNight ? 3.0 : 0.4), 17, 1.5);
+      if (isOn && isNight) {
+        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.75) * 3.0, 17, 1.5);
         pt.position.set(0, mountY + 0.1, 0);
         group.add(pt);
       }
@@ -1714,8 +1752,8 @@ export function buildFurnitureMesh(
         arm.position.set(0, h - 0.05, 0);
         group.add(arm);
       }
-      if (isOn) {
-        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.65) * (isNight ? 3.0 : 0.45), 16, 1.6);
+      if (isOn && isNight) {
+        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.65) * 3.0, 16, 1.6);
         pt.position.set(0, h - 0.45, shadeZ);
         group.add(pt);
       }
@@ -1730,8 +1768,8 @@ export function buildFurnitureMesh(
       );
       orb.position.y = mountY + h / 2;
       group.add(orb);
-      if (isOn) {
-        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 2.1) * (isNight ? 3.5 : 0.6), 18, 1.5);
+      if (isOn && isNight) {
+        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 2.1) * 3.5, 18, 1.5);
         pt.position.set(0, mountY + h / 2, 0);
         group.add(pt);
       }
@@ -1840,8 +1878,8 @@ export function buildFurnitureMesh(
       ring.position.y = ringY;
       group.add(ring);
     }
-    if (isOn) {
-      const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.9) * (isNight ? 3.2 : 0.45), 18, 1.5);
+    if (isOn && isNight) {
+      const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.9) * 3.2, 18, 1.5);
       pt.position.set(0, mountY + h / 2, 0);
       group.add(pt);
     }
@@ -1877,12 +1915,10 @@ export function buildFurnitureMesh(
       bulb.position.set(p.x, p.y - 0.1, p.z);
       group.add(bulb);
     }
-    if (isOn) {
-      for (const lx of [-w * 0.26, w * 0.26]) {
-        const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.5) * (isNight ? 1.8 : 0.25), 14, 1.6);
-        pt.position.set(lx, mountY + h * 0.4, 0.25);
-        group.add(pt);
-      }
+    if (isOn && isNight) {
+      const pt = new THREE.PointLight(lCol, (item.lightIntensity ?? 1.5) * 2.2, 16, 1.6);
+      pt.position.set(0, mountY + h * 0.4, 0.25);
+      group.add(pt);
     }
   } else if (item.type === 'picture_frame') {
     const mountY = baseElev > 0 ? baseElev : 48 * S;
@@ -2071,88 +2107,27 @@ export function buildFurnitureMesh(
   return group;
 }
 
+const BAKED_THUMB_CACHE: Record<string, string> = {};
+
+export function getCachedThumbnails(): Record<string, string> {
+  return BAKED_THUMB_CACHE;
+}
+
 /**
- * Generates crisp 3D preview PNG thumbnails for every catalog item & preset
- * using a single offscreen WebGLRenderer (no extra WebGL context exhaustion).
+ * Generates crisp 3D preview PNG thumbnails lazily in small non-blocking slices (3 per frame)
+ * into a persistent module-level cache so opening the Asset menu is always instant!
  */
-export function bakeCatalogThumbnails(
+export function scheduleLazyThumbnails(
   catalog: FurnitureCatalogItem[],
-  textures: ProceduralTextures
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (typeof document === 'undefined') return result;
+  presetSpecToBake: FurnitureCatalogItem | null,
+  onProgress: (snapshot: Record<string, string>) => void
+): () => void {
+  if (typeof document === 'undefined') return () => {};
 
-  const width = 260;
-  const height = 180;
-  let renderer: THREE.WebGLRenderer;
-  try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-  } catch {
-    return result;
-  }
-  renderer.setSize(width, height);
-  renderer.setPixelRatio(1);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#232832');
-
-  const stageMat = new THREE.MeshStandardMaterial({
-    map: textures.floorMap,
-    roughness: 0.7,
-    metalness: 0.05,
-  });
-  const stage = new THREE.Mesh(new THREE.PlaneGeometry(36, 36), stageMat);
-  stage.rotation.x = -Math.PI / 2;
-  stage.receiveShadow = true;
-  scene.add(stage);
-
-  // Subtle light backdrop wall behind thumbnail stage (like Image 4!)
-  const bgWall = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 20),
-    new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.9 })
-  );
-  bgWall.position.set(0, 10, -9);
-  scene.add(bgWall);
-
-  const hemi = new THREE.HemisphereLight('#ffffff', '#475569', 1.0);
-  const key = new THREE.DirectionalLight('#fff5e6', 1.5);
-  key.position.set(6, 10, 7);
-  key.castShadow = true;
-  key.shadow.mapSize.set(512, 512);
-  scene.add(hemi, key);
-
-  const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
-
-  const renderItem = (keyId: string, item: FurnitureItem) => {
-    // Render wall-mounted items lower in thumbnail stage so they frame cleanly
-    const previewItem: FurnitureItem = {
-      ...item,
-      x: 0,
-      y: 0,
-      elevation: item.elevation && item.elevation > 0 ? 12 : 0,
-    };
-    const mesh = buildFurnitureMesh(previewItem, textures, false, false, false);
-    scene.add(mesh);
-
-    const box = new THREE.Box3().setFromObject(mesh);
-    const center = box.getCenter(new THREE.Vector3());
-    const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 1.8);
-    const dist = maxDim * 1.95;
-
-    camera.position.set(center.x + dist * 0.72, center.y + dist * 0.62, center.z + dist * 0.85);
-    camera.lookAt(center);
-    renderer.render(scene, camera);
-    result[keyId] = renderer.domElement.toDataURL('image/png');
-    scene.remove(mesh);
-  };
+  const jobs: Array<{ key: string; aliasKey?: string; item: FurnitureItem }> = [];
 
   for (const spec of catalog) {
-    const item: FurnitureItem = {
+    const baseItem: FurnitureItem = {
       id: `${spec.type}-${spec.defaultVariant || 'default'}`,
       type: spec.type,
       name: spec.defaultName,
@@ -2173,26 +2148,133 @@ export function bakeCatalogThumbnails(
       showAccents: spec.type === 'dining_table' ? false : true,
     };
     const vKey = `${spec.type}::variant::${spec.defaultVariant || 'default'}`;
-    renderItem(vKey, item);
-    if (!result[spec.type]) {
-      result[spec.type] = result[vKey];
+    if (!BAKED_THUMB_CACHE[vKey]) {
+      jobs.push({ key: vKey, aliasKey: !BAKED_THUMB_CACHE[spec.type] ? spec.type : undefined, item: baseItem });
     }
-    if (spec.presets) {
+    if (presetSpecToBake && presetSpecToBake === spec && spec.presets) {
       for (const pr of spec.presets) {
-        renderItem(`${spec.type}::${pr.label}`, {
-          ...item,
-          id: pr.label,
-          width: pr.width,
-          depth: pr.depth,
-          height: pr.height,
-          elevation: pr.elevation ?? spec.defaultElevation,
-          tvSize: pr.tvSize ?? spec.defaultTvSize,
-          variant: pr.variant ?? spec.defaultVariant,
-        });
+        const pKey = `${spec.type}::${pr.label}`;
+        if (!BAKED_THUMB_CACHE[pKey]) {
+          jobs.push({
+            key: pKey,
+            item: {
+              ...baseItem,
+              id: pr.label,
+              width: pr.width,
+              depth: pr.depth,
+              height: pr.height,
+              elevation: pr.elevation ?? spec.defaultElevation,
+              tvSize: pr.tvSize ?? spec.defaultTvSize,
+              variant: pr.variant ?? spec.defaultVariant,
+            },
+          });
+        }
       }
     }
   }
 
-  renderer.dispose();
-  return result;
+  if (jobs.length === 0) return () => {};
+
+  const textures = getSharedTextures();
+  const width = 220;
+  const height = 152;
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  } catch {
+    return () => {};
+  }
+  renderer.setSize(width, height);
+  renderer.setPixelRatio(1);
+  renderer.shadowMap.enabled = false;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#232832');
+
+  const stageMat = new THREE.MeshStandardMaterial({
+    map: textures.floorMap,
+    roughness: 0.72,
+    metalness: 0.05,
+  });
+  const stageGeo = new THREE.PlaneGeometry(36, 36);
+  const stage = new THREE.Mesh(stageGeo, stageMat);
+  stage.rotation.x = -Math.PI / 2;
+  scene.add(stage);
+
+  const bgWallGeo = new THREE.PlaneGeometry(40, 20);
+  const bgWallMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.9 });
+  const bgWall = new THREE.Mesh(bgWallGeo, bgWallMat);
+  bgWall.position.set(0, 10, -9);
+  scene.add(bgWall);
+
+  const hemi = new THREE.HemisphereLight('#ffffff', '#475569', 1.15);
+  const key = new THREE.DirectionalLight('#fff5e6', 1.35);
+  key.position.set(6, 10, 7);
+  scene.add(hemi, key);
+
+  const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
+  let idx = 0;
+  let cancelled = false;
+  let rafId = 0;
+
+  const cleanup = () => {
+    stageGeo.dispose();
+    stageMat.dispose();
+    bgWallGeo.dispose();
+    bgWallMat.dispose();
+    renderer.dispose();
+  };
+
+  const stepBatch = () => {
+    if (cancelled) {
+      cleanup();
+      return;
+    }
+    const batchEnd = Math.min(jobs.length, idx + 3);
+    for (; idx < batchEnd; idx++) {
+      const job = jobs[idx];
+      const previewItem: FurnitureItem = {
+        ...job.item,
+        x: 0,
+        y: 0,
+        elevation: job.item.elevation && job.item.elevation > 0 ? 12 : 0,
+      };
+      const mesh = buildFurnitureMesh(previewItem, textures, false, false, false);
+      scene.add(mesh);
+
+      const box = new THREE.Box3().setFromObject(mesh);
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 1.8);
+      const dist = maxDim * 1.95;
+
+      camera.position.set(center.x + dist * 0.72, center.y + dist * 0.62, center.z + dist * 0.85);
+      camera.lookAt(center);
+      renderer.render(scene, camera);
+      const url = renderer.domElement.toDataURL('image/png');
+      BAKED_THUMB_CACHE[job.key] = url;
+      if (job.aliasKey && !BAKED_THUMB_CACHE[job.aliasKey]) {
+        BAKED_THUMB_CACHE[job.aliasKey] = url;
+      }
+      scene.remove(mesh);
+      disposeObject3D(mesh);
+    }
+
+    onProgress({ ...BAKED_THUMB_CACHE });
+
+    if (idx < jobs.length) {
+      rafId = requestAnimationFrame(stepBatch);
+    } else {
+      cleanup();
+    }
+  };
+
+  rafId = requestAnimationFrame(stepBatch);
+
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(rafId);
+  };
 }

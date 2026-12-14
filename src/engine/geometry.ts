@@ -288,12 +288,23 @@ export function polygonAreaSqFt(poly: Vec2[]): number {
   return Math.abs(area) / 2 / 144;
 }
 
+const POLY_CACHE = new Map<string, Vec2[][]>();
+
 /**
  * Extracts all bounded interior room floor polygons from an arbitrary apartment wall graph
  * (handles shared walls, T-junctions, crossing partitions, angled walls, and minor endpoint gaps).
+ * Results are cached by wall geometry key for O(1) lookups during drags and hovers.
  */
 export function extractRoomPolygons(walls: Wall[], eps = 4.5): Vec2[][] {
   if (walls.length < 3) return [];
+
+  const cacheKey =
+    `${eps}|` +
+    walls
+      .map((w) => `${w.x1.toFixed(2)},${w.y1.toFixed(2)},${w.x2.toFixed(2)},${w.y2.toFixed(2)}`)
+      .join(';');
+  const cached = POLY_CACHE.get(cacheKey);
+  if (cached) return cached;
 
   const runExtraction = (snapEps: number): Vec2[][] => {
     // 1. Cluster nearly coincident wall endpoints into canonical vertices
@@ -479,6 +490,11 @@ export function extractRoomPolygons(walls: Wall[], eps = 4.5): Vec2[][] {
   if (polys.length === 0 && eps < 10) {
     polys = runExtraction(10);
   }
+  if (POLY_CACHE.size > 40) {
+    const firstKey = POLY_CACHE.keys().next().value;
+    if (firstKey !== undefined) POLY_CACHE.delete(firstKey);
+  }
+  POLY_CACHE.set(cacheKey, polys);
   return polys;
 }
 
