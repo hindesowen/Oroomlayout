@@ -3,6 +3,7 @@ import { FurnitureItem, Opening, OverheadLabel, RoomState, Wall } from '../types
 import { AnalysisResult } from '../engine/analyzer';
 import { computeSurround51Plan } from '../engine/surround51';
 import { FURNITURE_CATALOG } from '../data/catalog';
+import { compressAndReadImage } from '../engine/imageCompress';
 import { ScrubNumberInput } from './ScrubNumberInput';
 import {
   formatFeetInches,
@@ -165,13 +166,7 @@ const VARIANT_OPTIONS: Record<string, Array<{ id: string; label: string }>> = {
 };
 
 function readImageUpload(file: File, cb: (dataUrl: string) => void) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      cb(reader.result);
-    }
-  };
-  reader.readAsDataURL(file);
+  compressAndReadImage(file, (dataUrl) => cb(dataUrl), 1024);
 }
 
 export const CustomizationBar: React.FC<CustomizationBarProps> = ({

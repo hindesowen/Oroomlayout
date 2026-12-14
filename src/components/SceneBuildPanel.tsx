@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { DOOR_PRESETS, ROOM_PRESETS, WINDOW_PRESETS } from '../data/catalog';
 import { FloorplanReference, RoomState, ScanReference, ToolMode } from '../types/room';
 import { formatFeetInches, getWallLength } from '../engine/geometry';
+import { compressAndReadImage } from '../engine/imageCompress';
 import { ScrubNumberInput } from './ScrubNumberInput';
 import {
   DoorOpen,
@@ -347,10 +348,7 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
-                const reader = new FileReader();
-                reader.onload = () => {
-                  const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-                  if (!dataUrl) return;
+                compressAndReadImage(f, (dataUrl) => {
                   const img = new Image();
                   img.onload = () => {
                     const ar = img.naturalWidth && img.naturalHeight
@@ -373,8 +371,7 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
                     });
                   };
                   img.src = dataUrl;
-                };
-                reader.readAsDataURL(f);
+                }, 1280);
               }}
             />
           </label>

@@ -59,6 +59,7 @@ interface Canvas2DProps {
   onDeleteMeasurement: (id: string) => void;
   onClearMeasurements: () => void;
   onFinishTool: () => void;
+  onDragStateChange?: (active: { id: string; kind: 'furniture' | 'wall' | 'opening' | 'label' } | null) => void;
 }
 
 const TIER_COLORS: Record<ClearanceTier, { stroke: string; fill: string; text: string }> = {
@@ -111,6 +112,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   onDeleteMeasurement,
   onClearMeasurements,
   onFinishTool,
+  onDragStateChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 700, height: 600 });
@@ -578,6 +580,26 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     setDrag({ type: 'none' });
     setGuides([]);
   };
+
+  const prevDragEntityRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!onDragStateChange) return;
+    let active: { id: string; kind: 'furniture' | 'wall' | 'opening' | 'label' } | null = null;
+    if (drag.type === 'furniture' || drag.type === 'resize_item' || drag.type === 'rotate') {
+      active = { id: drag.id, kind: 'furniture' };
+    } else if (drag.type === 'wall_endpoint') {
+      active = { id: drag.wallId, kind: 'wall' };
+    } else if (drag.type === 'opening') {
+      active = { id: drag.id, kind: 'opening' };
+    } else if (drag.type === 'label') {
+      active = { id: drag.id, kind: 'label' };
+    }
+    const nextKey = active ? `${active.kind}:${active.id}` : null;
+    if (nextKey !== prevDragEntityRef.current) {
+      prevDragEntityRef.current = nextKey;
+      onDragStateChange(active);
+    }
+  }, [drag, onDragStateChange]);
 
   const floorPolygons = useMemo(() => extractRoomPolygons(room.walls), [room.walls]);
 

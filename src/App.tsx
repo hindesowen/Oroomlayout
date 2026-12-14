@@ -19,14 +19,19 @@ import {
 import { ROOM_PRESETS } from './data/catalog';
 import { analyzeRoom } from './engine/analyzer';
 import {
-  decodeRoomShareHash,
-  encodeRoomShareHash,
-  fetchGistRoom,
-  fetchRepoSharedRoom,
-  getActiveGistIdFromUrl,
-  getLastGistId,
-  getSavedGitHubToken,
-} from './engine/sync';
+  CollectionKey,
+  deleteEntityFromFirebase,
+  firebaseDocToRoomState,
+  getRoomIdFromUrl,
+  patchEntityInFirebase,
+  patchRoomMetaInFirebase,
+  sanitizeRoomId,
+  setRoomIdInUrl,
+  subscribeToFirebaseRoom,
+  upsertEntityInFirebase,
+  writeFullRoomToFirebase,
+} from './engine/firebaseSync';
+import { decodeRoomShareHash, fetchRepoSharedRoom } from './engine/sync';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewport3D } from './components/Viewport3D';
 import { DraggableWindow } from './components/DraggableWindow';
@@ -125,11 +130,52 @@ export function App() {
 
   const [scanRef, setScanRef] = useState<ScanReference | null>(null);
   const [showSyncModal, setShowSyncModal] = useState(false);
-  const [activeGistId, setActiveGistId] = useState<string | null>(
-    () => getActiveGistIdFromUrl() || getLastGistId() || null
+  const [roomId, setRoomId] = useState<string>(() => getRoomIdFromUrl());
+  const roomIdRef = useRef(roomId);
+  roomIdRef.current = roomId;
+
+  const [cloudStatus, setCloudStatus] = useState<'connecting' | 'connected' | 'error'>(
+    'connecting'
   );
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const lastSyncedRef = useRef<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [imageWarning, setImageWarning] = useState<string | null>(null);
+
+  const roomLatestRef = useRef(room);
+  roomLatestRef.current = room;
+
+  const activeDragRef = useRef<{
+    id: string;
+    kind: 'furniture' | 'wall' | 'opening' | 'label';
+  } | null>(null);
+  const recentWriteUntilRef = useRef<Map<string, number>>(new Map());
+  const throttleMapRef = useRef<
+    Map<
+      string,
+      {
+        collection: CollectionKey;
+        id: string;
+        pendingPatch: Record<string, unknown>;
+        lastSent: number;
+        timer: ReturnType<typeof setTimeout> | null;
+      }
+    >
+  >(new Map());
+  const metaTimerRef = useRef<{
+    pendingPatch: Partial<RoomState>;
+    lastSent: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ pendingPatch: {}, lastSent: 0, timer: null });
+  const seededRoomIdsRef = useRef<Set<string>>(new Set());
+
+  const warnOversizedImage = useCallback(() => {
+    setImageWarning('Image over 500KB kept locally (skipped from live room sync).');
+  }, []);
+
+  useEffect(() => {
+    if (!imageWarning) return;
+    const t = setTimeout(() => setImageWarning(null), 5000);
+    return () => clearTimeout(t);
+  }, [imageWarning]);
 
   const [winWidth, setWinWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440
@@ -173,6 +219,7 @@ export function App() {
 
   const [popups, setPopups] = useState<DiagnosticNote[]>([]);
 
+  // Keep localStorage cached
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(room));
@@ -181,75 +228,231 @@ export function App() {
     }
   }, [room]);
 
-  // Universal startup load from #layout= share hash, ?gist= cloud room, or repo shared-room.json
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const hashRoom = await decodeRoomShareHash(window.location.hash);
-      if (!cancelled && hashRoom) {
-        setRoom(hashRoom);
-        return;
+  // Helper: schedule throttled (75ms) per-entity update() in Firebase RTDB
+  const scheduleEntityPatch = useCallback(
+    (collection: CollectionKey, id: string, patch: Record<string, unknown>) => {
+      const key = `${collection}:${id}`;
+      recentWriteUntilRef.current.set(key, Date.now() + 900);
+      const map = throttleMapRef.current;
+      let slot = map.get(key);
+      if (!slot) {
+        slot = { collection, id, pendingPatch: {}, lastSent: 0, timer: null };
+        map.set(key, slot);
       }
+      slot.pendingPatch = { ...slot.pendingPatch, ...patch };
+      const now = Date.now();
+      const elapsed = now - slot.lastSent;
 
-      const urlGist = getActiveGistIdFromUrl();
-      if (urlGist) {
-        try {
-          const res = await fetchGistRoom(urlGist, getSavedGitHubToken());
-          if (!cancelled && res?.room) {
-            setRoom(res.room);
-            setActiveGistId(urlGist);
-            setLastSyncedAt(res.updatedAt);
-            lastSyncedRef.current = res.updatedAt;
-            return;
+      const sendNow = () => {
+        if (!slot || Object.keys(slot.pendingPatch).length === 0) return;
+        const toSend = slot.pendingPatch;
+        slot.pendingPatch = {};
+        slot.lastSent = Date.now();
+        slot.timer = null;
+        recentWriteUntilRef.current.set(key, Date.now() + 900);
+        patchEntityInFirebase(
+          roomIdRef.current,
+          collection,
+          id,
+          toSend,
+          warnOversizedImage
+        ).catch((err) => {
+          setCloudStatus('error');
+          setCloudError(err instanceof Error ? err.message : 'Firebase write failed');
+        });
+      };
+
+      if (elapsed >= 75) {
+        if (slot.timer) {
+          clearTimeout(slot.timer);
+          slot.timer = null;
+        }
+        sendNow();
+      } else if (!slot.timer) {
+        slot.timer = setTimeout(sendNow, 75 - elapsed);
+      }
+    },
+    [warnOversizedImage]
+  );
+
+  // Flush final pointerup position immediately when drag finishes
+  const flushEntityPatch = useCallback(
+    (collection: CollectionKey, id: string) => {
+      const key = `${collection}:${id}`;
+      const slot = throttleMapRef.current.get(key);
+      if (!slot) return;
+      if (slot.timer) {
+        clearTimeout(slot.timer);
+        slot.timer = null;
+      }
+      if (Object.keys(slot.pendingPatch).length > 0) {
+        const toSend = slot.pendingPatch;
+        slot.pendingPatch = {};
+        slot.lastSent = Date.now();
+        recentWriteUntilRef.current.set(key, Date.now() + 900);
+        patchEntityInFirebase(
+          roomIdRef.current,
+          collection,
+          id,
+          toSend,
+          warnOversizedImage
+        ).catch((err) => {
+          setCloudStatus('error');
+          setCloudError(err instanceof Error ? err.message : 'Firebase flush failed');
+        });
+      }
+    },
+    [warnOversizedImage]
+  );
+
+  const scheduleMetaPatch = useCallback(
+    (patch: Partial<RoomState>) => {
+      recentWriteUntilRef.current.set('meta:root', Date.now() + 900);
+      const slot = metaTimerRef.current;
+      slot.pendingPatch = { ...slot.pendingPatch, ...patch };
+      const now = Date.now();
+      const sendNow = () => {
+        if (Object.keys(slot.pendingPatch).length === 0) return;
+        const toSend = slot.pendingPatch;
+        slot.pendingPatch = {};
+        slot.lastSent = Date.now();
+        slot.timer = null;
+        recentWriteUntilRef.current.set('meta:root', Date.now() + 900);
+        patchRoomMetaInFirebase(roomIdRef.current, toSend, warnOversizedImage).catch((err) => {
+          setCloudStatus('error');
+          setCloudError(err instanceof Error ? err.message : 'Firebase meta update failed');
+        });
+      };
+      if (now - slot.lastSent >= 80) {
+        if (slot.timer) {
+          clearTimeout(slot.timer);
+          slot.timer = null;
+        }
+        sendNow();
+      } else if (!slot.timer) {
+        slot.timer = setTimeout(sendNow, 80 - (now - slot.lastSent));
+      }
+    },
+    [warnOversizedImage]
+  );
+
+  const handleDragStateChange = useCallback(
+    (next: { id: string; kind: 'furniture' | 'wall' | 'opening' | 'label' } | null) => {
+      const prev = activeDragRef.current;
+      activeDragRef.current = next;
+      if (!next && prev) {
+        const col: CollectionKey =
+          prev.kind === 'furniture'
+            ? 'furniture'
+            : prev.kind === 'wall'
+            ? 'walls'
+            : prev.kind === 'opening'
+            ? 'openings'
+            : 'labels';
+        flushEntityPatch(col, prev.id);
+      }
+    },
+    [flushEntityPatch]
+  );
+
+  // Real-time Firebase RTDB listener under `rooms/${roomId}` with per-item drag protection
+  useEffect(() => {
+    setCloudStatus('connecting');
+    setCloudError(null);
+
+    const mergeProtectedList = <T extends { id: string }>(
+      collection: CollectionKey,
+      dragKind: 'furniture' | 'wall' | 'opening' | 'label' | null,
+      incomingList: T[],
+      localList: T[]
+    ): T[] => {
+      const now = Date.now();
+      const dragId =
+        dragKind && activeDragRef.current?.kind === dragKind ? activeDragRef.current.id : null;
+
+      const localMap = new Map(localList.map((item) => [item.id, item]));
+      const merged = incomingList.map((inc) => {
+        const isDraggingThis = dragId === inc.id;
+        const recentUntil = recentWriteUntilRef.current.get(`${collection}:${inc.id}`) ?? 0;
+        if (isDraggingThis || recentUntil > now) {
+          return localMap.get(inc.id) ?? inc;
+        }
+        return inc;
+      });
+
+      // Keep actively dragged newly-created local item if server hasn't echoed yet
+      if (dragId && !merged.some((m) => m.id === dragId) && localMap.has(dragId)) {
+        merged.push(localMap.get(dragId)!);
+      }
+      return merged;
+    };
+
+    const unsub = subscribeToFirebaseRoom(
+      roomId,
+      (doc) => {
+        setCloudStatus('connected');
+        setCloudError(null);
+        const incoming = firebaseDocToRoomState(doc);
+        const now = Date.now();
+        const protectMeta = (recentWriteUntilRef.current.get('meta:root') ?? 0) > now;
+
+        setRoom((prev) => ({
+          name: protectMeta ? prev.name : incoming.name,
+          floorColor: protectMeta ? prev.floorColor : incoming.floorColor,
+          floorImage: protectMeta ? prev.floorImage : incoming.floorImage,
+          floorplanRef: protectMeta ? prev.floorplanRef : incoming.floorplanRef,
+          walls: mergeProtectedList('walls', 'wall', incoming.walls, prev.walls),
+          openings: mergeProtectedList('openings', 'opening', incoming.openings, prev.openings),
+          furniture: mergeProtectedList('furniture', 'furniture', incoming.furniture, prev.furniture),
+          measurements: mergeProtectedList(
+            'measurements',
+            null,
+            incoming.measurements ?? [],
+            prev.measurements ?? []
+          ),
+          labels: mergeProtectedList('labels', 'label', incoming.labels ?? [], prev.labels ?? []),
+          featureNotes: mergeProtectedList(
+            'featureNotes',
+            null,
+            incoming.featureNotes ?? [],
+            prev.featureNotes ?? []
+          ),
+        }));
+      },
+      async () => {
+        setCloudStatus('connected');
+        setCloudError(null);
+        if (seededRoomIdsRef.current.has(roomId)) return;
+        seededRoomIdsRef.current.add(roomId);
+
+        // Seed new room in Firebase with hash snapshot, shared-room.json, or active preset
+        let seedRoom = roomLatestRef.current;
+        const hashRoom = await decodeRoomShareHash(window.location.hash);
+        if (hashRoom) {
+          seedRoom = hashRoom;
+          setRoom(hashRoom);
+        } else if (!localStorage.getItem(STORAGE_KEY)) {
+          const repoRoom = await fetchRepoSharedRoom();
+          if (repoRoom) {
+            seedRoom = repoRoom;
+            setRoom(repoRoom);
           }
-        } catch {
-          // fall back
         }
+        writeFullRoomToFirebase(roomId, seedRoom, warnOversizedImage).catch((err) => {
+          setCloudStatus('error');
+          setCloudError(err instanceof Error ? err.message : 'Firebase room seed failed');
+        });
+      },
+      (err) => {
+        setCloudStatus('error');
+        setCloudError(err.message || 'Firebase connection error');
       }
+    );
 
-      // If arriving fresh without local storage or share link, try ./shared-room.json
-      const hasLocal = Boolean(localStorage.getItem(STORAGE_KEY));
-      if (!hasLocal) {
-        const repoRoom = await fetchRepoSharedRoom();
-        if (!cancelled && repoRoom) {
-          setRoom(repoRoom);
-        }
-      }
-    })();
     return () => {
-      cancelled = true;
+      unsub();
     };
-  }, []);
-
-  // Poll live GitHub Gist room every 5 seconds for cross-device collaboration
-  useEffect(() => {
-    if (!activeGistId) return;
-    const poll = async () => {
-      try {
-        const res = await fetchGistRoom(activeGistId, getSavedGitHubToken());
-        if (res?.room && res.updatedAt && res.updatedAt !== lastSyncedRef.current) {
-          lastSyncedRef.current = res.updatedAt;
-          setLastSyncedAt(res.updatedAt);
-          setRoom(res.room);
-        }
-      } catch {
-        // silent retry on transient network error
-      }
-    };
-    const timer = setInterval(poll, 5000);
-    return () => clearInterval(timer);
-  }, [activeGistId]);
-
-  // Keep URL hash updated gently when sharing via link (so copying the URL works across devices)
-  useEffect(() => {
-    if (activeGistId) return;
-    const t = setTimeout(async () => {
-      if (!window.location.hash.includes('layout=')) return;
-      const { hash } = await encodeRoomShareHash(room);
-      window.history.replaceState(null, '', hash);
-    }, 1000);
-    return () => clearTimeout(t);
-  }, [room, activeGistId]);
+  }, [roomId, warnOversizedImage]);
 
   const analysis = useMemo(() => analyzeRoom(room), [room]);
 
@@ -311,9 +514,10 @@ export function App() {
         setFuture((f) => [cur, ...f.slice(0, 39)]);
         return previous;
       });
+      writeFullRoomToFirebase(roomIdRef.current, previous, warnOversizedImage).catch(() => {});
       return h.slice(0, -1);
     });
-  }, []);
+  }, [warnOversizedImage]);
 
   const handleRedo = useCallback(() => {
     setFuture((f) => {
@@ -323,9 +527,10 @@ export function App() {
         setHistory((h) => [...h, cur]);
         return next;
       });
+      writeFullRoomToFirebase(roomIdRef.current, next, warnOversizedImage).catch(() => {});
       return f.slice(1);
     });
-  }, []);
+  }, [warnOversizedImage]);
 
   const handleSelect = useCallback(
     (id: string | null, kind: 'furniture' | 'wall' | 'opening' | 'label' | null) => {
@@ -335,39 +540,56 @@ export function App() {
     []
   );
 
-  const handleUpdateRoom = useCallback((patch: Partial<RoomState>) => {
-    setRoom((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const handleUpdateRoom = useCallback(
+    (patch: Partial<RoomState>) => {
+      setRoom((prev) => ({ ...prev, ...patch }));
+      scheduleMetaPatch(patch);
+    },
+    [scheduleMetaPatch]
+  );
 
-  const handleUpdateFurniture = useCallback((id: string, patch: Partial<FurnitureItem>) => {
-    setRoom((prev) => ({
-      ...prev,
-      furniture: prev.furniture.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-    }));
-  }, []);
+  const handleUpdateFurniture = useCallback(
+    (id: string, patch: Partial<FurnitureItem>) => {
+      setRoom((prev) => ({
+        ...prev,
+        furniture: prev.furniture.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+      }));
+      scheduleEntityPatch('furniture', id, patch as Record<string, unknown>);
+    },
+    [scheduleEntityPatch]
+  );
 
-  const handleUpdateWall = useCallback((id: string, patch: Partial<Wall>) => {
-    setRoom((prev) => ({
-      ...prev,
-      walls: prev.walls.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-    }));
-  }, []);
+  const handleUpdateWall = useCallback(
+    (id: string, patch: Partial<Wall>) => {
+      setRoom((prev) => ({
+        ...prev,
+        walls: prev.walls.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+      }));
+      scheduleEntityPatch('walls', id, patch as Record<string, unknown>);
+    },
+    [scheduleEntityPatch]
+  );
 
-  const handleUpdateOpening = useCallback((id: string, patch: Partial<Opening>) => {
-    setRoom((prev) => ({
-      ...prev,
-      openings: prev.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
-    }));
-  }, []);
+  const handleUpdateOpening = useCallback(
+    (id: string, patch: Partial<Opening>) => {
+      setRoom((prev) => ({
+        ...prev,
+        openings: prev.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+      }));
+      scheduleEntityPatch('openings', id, patch as Record<string, unknown>);
+    },
+    [scheduleEntityPatch]
+  );
 
   const handleAddWall = useCallback(
     (x1: number, y1: number, x2: number, y2: number, height: number) => {
       const newWall: Wall = { id: makeId('w'), x1, y1, x2, y2, height, thickness: 5 };
       commitRoom((prev) => ({ ...prev, walls: [...prev.walls, newWall] }));
+      upsertEntityInFirebase(roomIdRef.current, 'walls', newWall.id, newWall, warnOversizedImage).catch(() => {});
       setSelectedId(newWall.id);
       setSelectedKind('wall');
     },
-    [commitRoom]
+    [commitRoom, warnOversizedImage]
   );
 
   const handleAddOpening = useCallback(
@@ -384,11 +606,12 @@ export function App() {
         hingeSide: 'start',
       };
       commitRoom((prev) => ({ ...prev, openings: [...prev.openings, newOp] }));
+      upsertEntityInFirebase(roomIdRef.current, 'openings', newOp.id, newOp, warnOversizedImage).catch(() => {});
       setSelectedId(newOp.id);
       setSelectedKind('opening');
       setTool('select');
     },
-    [commitRoom, pendingOpeningConfig]
+    [commitRoom, pendingOpeningConfig, warnOversizedImage]
   );
 
   const handleAddMeasurement = useCallback(
@@ -397,8 +620,9 @@ export function App() {
         ...prev,
         measurements: [...(prev.measurements ?? []), m],
       }));
+      upsertEntityInFirebase(roomIdRef.current, 'measurements', m.id, m, warnOversizedImage).catch(() => {});
     },
-    [commitRoom]
+    [commitRoom, warnOversizedImage]
   );
 
   const handleDeleteMeasurement = useCallback(
@@ -407,12 +631,15 @@ export function App() {
         ...prev,
         measurements: (prev.measurements ?? []).filter((m) => m.id !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'measurements', id).catch(() => {});
     },
     [commitRoom]
   );
 
   const handleClearMeasurements = useCallback(() => {
+    const ids = (roomLatestRef.current.measurements ?? []).map((m) => m.id);
     commitRoom((prev) => ({ ...prev, measurements: [] }));
+    ids.forEach((id) => deleteEntityFromFirebase(roomIdRef.current, 'measurements', id).catch(() => {}));
   }, [commitRoom]);
 
   const handleAddLabel = useCallback(
@@ -426,20 +653,25 @@ export function App() {
         color: '#0f172a',
       };
       commitRoom((prev) => ({ ...prev, labels: [...(prev.labels ?? []), lbl] }));
+      upsertEntityInFirebase(roomIdRef.current, 'labels', lbl.id, lbl, warnOversizedImage).catch(() => {});
       setSelectedId(lbl.id);
       setSelectedKind('label');
       if (isMobile) setMobileSheet('inspector');
       else setShowInspectorWin(true);
     },
-    [commitRoom, isMobile]
+    [commitRoom, isMobile, warnOversizedImage]
   );
 
-  const handleUpdateLabel = useCallback((id: string, patch: Partial<OverheadLabel>) => {
-    setRoom((prev) => ({
-      ...prev,
-      labels: (prev.labels ?? []).map((l) => (l.id === id ? { ...l, ...patch } : l)),
-    }));
-  }, []);
+  const handleUpdateLabel = useCallback(
+    (id: string, patch: Partial<OverheadLabel>) => {
+      setRoom((prev) => ({
+        ...prev,
+        labels: (prev.labels ?? []).map((l) => (l.id === id ? { ...l, ...patch } : l)),
+      }));
+      scheduleEntityPatch('labels', id, patch as Record<string, unknown>);
+    },
+    [scheduleEntityPatch]
+  );
 
   const handleDeleteLabel = useCallback(
     (id: string) => {
@@ -447,6 +679,7 @@ export function App() {
         ...prev,
         labels: (prev.labels ?? []).filter((l) => l.id !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'labels', id).catch(() => {});
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -467,20 +700,25 @@ export function App() {
         ...prev,
         featureNotes: [note, ...(prev.featureNotes ?? [])],
       }));
+      upsertEntityInFirebase(roomIdRef.current, 'featureNotes', note.id, note, warnOversizedImage).catch(() => {});
     },
-    [commitRoom]
+    [commitRoom, warnOversizedImage]
   );
 
   const handleToggleFeatureNote = useCallback(
     (id: string) => {
+      let nextDone = false;
       commitRoom((prev) => ({
         ...prev,
-        featureNotes: (prev.featureNotes ?? []).map((n) =>
-          n.id === id ? { ...n, done: !n.done } : n
-        ),
+        featureNotes: (prev.featureNotes ?? []).map((n) => {
+          if (n.id !== id) return n;
+          nextDone = !n.done;
+          return { ...n, done: nextDone };
+        }),
       }));
+      scheduleEntityPatch('featureNotes', id, { done: nextDone });
     },
-    [commitRoom]
+    [commitRoom, scheduleEntityPatch]
   );
 
   const handleDeleteFeatureNote = useCallback(
@@ -489,13 +727,18 @@ export function App() {
         ...prev,
         featureNotes: (prev.featureNotes ?? []).filter((n) => n.id !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'featureNotes', id).catch(() => {});
     },
     [commitRoom]
   );
 
-  const handleUpdateFloorplanRef = useCallback((floorplanRef: FloorplanReference | null) => {
-    setRoom((prev) => ({ ...prev, floorplanRef }));
-  }, []);
+  const handleUpdateFloorplanRef = useCallback(
+    (floorplanRef: FloorplanReference | null) => {
+      setRoom((prev) => ({ ...prev, floorplanRef }));
+      scheduleMetaPatch({ floorplanRef });
+    },
+    [scheduleMetaPatch]
+  );
 
   const handleAddFloorSlab = useCallback(() => {
     let cx = 60;
@@ -532,12 +775,13 @@ export function App() {
       variant: 'planks',
     };
     commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
+    upsertEntityInFirebase(roomIdRef.current, 'furniture', item.id, item, warnOversizedImage).catch(() => {});
     setSelectedId(item.id);
     setSelectedKind('furniture');
     setTool('select');
     if (isMobile) setMobileSheet(null);
     else setShowInspectorWin(true);
-  }, [room.walls, room.furniture, commitRoom, isMobile]);
+  }, [room.walls, room.furniture, commitRoom, isMobile, warnOversizedImage]);
 
   const handleAddFurniture = useCallback(
     (
@@ -596,13 +840,14 @@ export function App() {
         lightColor: spec.defaultLightColor,
       };
       commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
+      upsertEntityInFirebase(roomIdRef.current, 'furniture', item.id, item, warnOversizedImage).catch(() => {});
       setSelectedId(item.id);
       setSelectedKind('furniture');
       if (isMobile) setMobileSheet(null);
       else setShowInspectorWin(true);
       setTool('select');
     },
-    [room.walls, room.furniture.length, commitRoom, isMobile]
+    [room.walls, room.furniture.length, commitRoom, isMobile, warnOversizedImage]
   );
 
   const handleDeleteFurniture = useCallback(
@@ -611,6 +856,7 @@ export function App() {
         ...prev,
         furniture: prev.furniture.filter((f) => f.id !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'furniture', id).catch(() => {});
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -631,19 +877,25 @@ export function App() {
         y: src.y + 12,
       };
       commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, copy] }));
+      upsertEntityInFirebase(roomIdRef.current, 'furniture', copy.id, copy, warnOversizedImage).catch(() => {});
       setSelectedId(copy.id);
       setSelectedKind('furniture');
     },
-    [room.furniture, commitRoom]
+    [room.furniture, commitRoom, warnOversizedImage]
   );
 
   const handleDeleteWall = useCallback(
     (id: string) => {
+      const orphanOps = roomLatestRef.current.openings.filter((o) => o.wallId === id);
       commitRoom((prev) => ({
         ...prev,
         walls: prev.walls.filter((w) => w.id !== id),
         openings: prev.openings.filter((o) => o.wallId !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'walls', id).catch(() => {});
+      orphanOps.forEach((op) =>
+        deleteEntityFromFirebase(roomIdRef.current, 'openings', op.id).catch(() => {})
+      );
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -658,6 +910,7 @@ export function App() {
         ...prev,
         openings: prev.openings.filter((o) => o.id !== id),
       }));
+      deleteEntityFromFirebase(roomIdRef.current, 'openings', id).catch(() => {});
       if (selectedId === id) {
         setSelectedId(null);
         setSelectedKind(null);
@@ -673,32 +926,36 @@ export function App() {
       const next = preset.build();
       prevNoteIdsRef.current = null;
       commitRoom(() => next);
+      writeFullRoomToFirebase(roomIdRef.current, next, warnOversizedImage).catch(() => {});
       setSelectedId(next.furniture[0]?.id ?? null);
       setSelectedKind(next.furniture[0] ? 'furniture' : null);
       setTool(presetId === 'blank' ? 'draw_wall' : 'select');
     },
-    [commitRoom]
+    [commitRoom, warnOversizedImage]
   );
 
   const handleQuickRectRoom = useCallback(
     (widthIn: number, depthIn: number, heightIn: number) => {
       prevNoteIdsRef.current = null;
-      commitRoom((prev) => ({
-        ...prev,
+      const newWalls: Wall[] = [
+        { id: makeId('w'), x1: 0, y1: 0, x2: widthIn, y2: 0, height: heightIn, thickness: 5 },
+        { id: makeId('w'), x1: widthIn, y1: 0, x2: widthIn, y2: depthIn, height: heightIn, thickness: 5 },
+        { id: makeId('w'), x1: widthIn, y1: depthIn, x2: 0, y2: depthIn, height: heightIn, thickness: 5 },
+        { id: makeId('w'), x1: 0, y1: depthIn, x2: 0, y2: 0, height: heightIn, thickness: 5 },
+      ];
+      const nextState: RoomState = {
+        ...roomLatestRef.current,
         name: `${Math.round(widthIn / 12)}' × ${Math.round(depthIn / 12)}' Room`,
-        walls: [
-          { id: makeId('w'), x1: 0, y1: 0, x2: widthIn, y2: 0, height: heightIn, thickness: 5 },
-          { id: makeId('w'), x1: widthIn, y1: 0, x2: widthIn, y2: depthIn, height: heightIn, thickness: 5 },
-          { id: makeId('w'), x1: widthIn, y1: depthIn, x2: 0, y2: depthIn, height: heightIn, thickness: 5 },
-          { id: makeId('w'), x1: 0, y1: depthIn, x2: 0, y2: 0, height: heightIn, thickness: 5 },
-        ],
+        walls: newWalls,
         openings: [],
-      }));
+      };
+      commitRoom(() => nextState);
+      writeFullRoomToFirebase(roomIdRef.current, nextState, warnOversizedImage).catch(() => {});
       setSelectedId(null);
       setSelectedKind(null);
       setTool('select');
     },
-    [commitRoom]
+    [commitRoom, warnOversizedImage]
   );
 
   useEffect(() => {
@@ -789,7 +1046,7 @@ export function App() {
               className="room-title-input"
               type="text"
               value={room.name}
-              onChange={(e) => setRoom((prev) => ({ ...prev, name: e.target.value }))}
+              onChange={(e) => handleUpdateRoom({ name: e.target.value })}
               aria-label="Room name"
             />
           )}
@@ -917,12 +1174,20 @@ export function App() {
 
           <button
             type="button"
-            className={`toggle-chip ${activeGistId ? 'active' : ''}`}
+            className={`toggle-chip ${cloudStatus === 'connected' ? 'active' : ''}`}
             onClick={() => setShowSyncModal(true)}
-            title="Live Cross-Device Sync & Shareable Link"
+            title={`Live Multi-Device Sync (Room: ${roomId})`}
           >
             <Cloud size={13} />
-            <span>{isMobile ? 'Sync' : activeGistId ? 'Live Sync' : 'Share'}</span>
+            <span>
+              {isMobile
+                ? 'Live'
+                : cloudStatus === 'connected'
+                ? `Live · ${roomId}`
+                : cloudStatus === 'connecting'
+                ? 'Connecting'
+                : 'Share'}
+            </span>
           </button>
 
           {!isMobile && (
@@ -1042,6 +1307,7 @@ export function App() {
                 onDeleteMeasurement={handleDeleteMeasurement}
                 onClearMeasurements={handleClearMeasurements}
                 onFinishTool={() => setTool('select')}
+                onDragStateChange={handleDragStateChange}
               />
             </div>
           )}
@@ -1368,25 +1634,37 @@ export function App() {
         {showSyncModal && (
           <SyncModal
             room={room}
-            activeGistId={activeGistId}
-            lastSyncedAt={lastSyncedAt}
+            roomId={roomId}
+            cloudStatus={cloudStatus}
+            cloudError={cloudError}
+            onSwitchRoom={(nextId) => {
+              const clean = sanitizeRoomId(nextId);
+              setRoomIdInUrl(clean);
+              setRoomId(clean);
+            }}
+            onPushFullRoom={async () => {
+              await writeFullRoomToFirebase(roomId, room, warnOversizedImage);
+            }}
             onClose={() => setShowSyncModal(false)}
-            onApplySyncedRoom={(next, gistId, updatedAt) => {
-              setRoom(next);
-              if (gistId) setActiveGistId(gistId);
-              if (updatedAt) {
-                setLastSyncedAt(updatedAt);
-                lastSyncedRef.current = updatedAt;
-              }
-            }}
-            onSetActiveGist={(gistId, updatedAt) => {
-              setActiveGistId(gistId);
-              if (updatedAt !== undefined) {
-                setLastSyncedAt(updatedAt);
-                lastSyncedRef.current = updatedAt;
-              }
-            }}
           />
+        )}
+
+        {imageWarning && (
+          <div
+            className="popup-toast sev-warning"
+            style={{
+              position: 'fixed',
+              bottom: isMobile ? 74 : 18,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 80,
+            }}
+          >
+            <AlertTriangle size={15} color="#ff9f0a" />
+            <div className="popup-toast-body">
+              <p>{imageWarning}</p>
+            </div>
+          </div>
         )}
       </div>
     </div>
