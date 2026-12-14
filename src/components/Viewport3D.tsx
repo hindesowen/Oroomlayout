@@ -26,6 +26,7 @@ interface Viewport3DProps {
   safeInsets?: { left: number; right: number; top: number; bottom: number };
   onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | null) => void;
   scanRef?: ScanReference | null;
+  focusGroupKey?: string | null;
 }
 
 const SCAN_UNIT_TO_THREE: Record<ScanReference['unit'], number> = {
@@ -45,6 +46,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   safeInsets = { left: 16, right: 16, top: 64, bottom: 16 },
   onSelect,
   scanRef = null,
+  focusGroupKey = null,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -462,16 +464,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   }, [atmosphere, roomMetrics]);
 
-  const lastRoomNameRef = useRef('');
+  const lastFocusRef = useRef('');
   useEffect(() => {
-    if (lastRoomNameRef.current !== room.name && controlsRef.current && cameraRef.current) {
-      lastRoomNameRef.current = room.name;
+    const key = `${room.name}::${focusGroupKey || 'all'}`;
+    if (lastFocusRef.current !== key && controlsRef.current && cameraRef.current) {
+      lastFocusRef.current = key;
       const r = roomMetrics.radius;
-      controlsRef.current.target.set(roomMetrics.x, 1.5, roomMetrics.z);
-      cameraRef.current.position.set(roomMetrics.x + r * 1.5, r * 1.48, roomMetrics.z + r * 1.6);
-      controlsRef.current.update();
+      if (eyeModeRef.current) {
+        cameraRef.current.position.set(roomMetrics.x, 64 * S, roomMetrics.z);
+      } else {
+        controlsRef.current.target.set(roomMetrics.x, 1.5, roomMetrics.z);
+        cameraRef.current.position.set(roomMetrics.x + r * 1.5, r * 1.48, roomMetrics.z + r * 1.6);
+        controlsRef.current.update();
+      }
     }
-  }, [room.name, roomMetrics]);
+  }, [room.name, focusGroupKey, roomMetrics]);
 
   const isRealistic = atmosphere.lightingMode === 'realistic';
   const isNight = isRealistic && atmosphere.timeOfDay === 'night';

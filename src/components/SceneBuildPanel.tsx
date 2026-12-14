@@ -5,13 +5,16 @@ import { formatFeetInches, getWallLength } from '../engine/geometry';
 import { compressAndReadImage } from '../engine/imageCompress';
 import { ScrubNumberInput } from './ScrubNumberInput';
 import {
+  Crosshair,
   DoorOpen,
   Eye,
   EyeOff,
+  FolderPlus,
   Grid2X2,
   Maximize2,
   MousePointer,
   PenTool,
+  PlusCircle,
   Ruler,
   Search,
   Trash2,
@@ -38,6 +41,7 @@ interface SceneBuildPanelProps {
     sillHeight: number;
   }) => void;
   selectedId: string | null;
+  selectedKind?: 'furniture' | 'wall' | 'opening' | 'label' | null;
   onSelect: (id: string | null, kind: 'furniture' | 'wall' | 'opening' | 'label' | null) => void;
   onLoadPreset: (presetId: string) => void;
   onQuickRectRoom: (widthIn: number, depthIn: number, heightIn: number) => void;
@@ -45,6 +49,15 @@ interface SceneBuildPanelProps {
   onChangeScanRef: (scan: ScanReference | null) => void;
   onUpdateFloorplanRef: (fp: FloorplanReference | null) => void;
   onAddFloorSlab: () => void;
+  focusedGroupId: string | null;
+  onFocusGroup: (groupId: string | null) => void;
+  hideUngrouped: boolean;
+  onToggleHideUngrouped: () => void;
+  onCreateGroup: (name: string) => void;
+  onToggleGroupHidden: (groupId: string) => void;
+  onDeleteGroup: (groupId: string) => void;
+  onToggleSelectedInGroup: (groupId: string) => void;
+  onShowAllGroups: () => void;
 }
 
 export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
@@ -56,6 +69,7 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
   pendingOpeningConfig,
   onChangePendingOpening,
   selectedId,
+  selectedKind,
   onSelect,
   onLoadPreset,
   onQuickRectRoom,
@@ -63,12 +77,48 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
   onChangeScanRef,
   onUpdateFloorplanRef,
   onAddFloorSlab,
+  focusedGroupId,
+  onFocusGroup,
+  hideUngrouped,
+  onToggleHideUngrouped,
+  onCreateGroup,
+  onToggleGroupHidden,
+  onDeleteGroup,
+  onToggleSelectedInGroup,
+  onShowAllGroups,
 }) => {
   const [sceneQuery, setSceneQuery] = useState('');
+  const [groupDraftName, setGroupDraftName] = useState('');
   const [rectW, setRectW] = useState(120);
   const [rectD, setRectD] = useState(168);
 
   const q = sceneQuery.trim().toLowerCase();
+  const groups = room.groups ?? [];
+  const hasAnyVisibilityFilter =
+    Boolean(focusedGroupId) || hideUngrouped || groups.some((g) => g.hidden);
+
+  // Determine selected entity's groupIds so user sees & toggles assignment cleanly
+  const selectedEntityGroups: string[] | null = (() => {
+    if (!selectedId) return null;
+    if (selectedKind === 'furniture') {
+      return room.furniture.find((f) => f.id === selectedId)?.groupIds ?? [];
+    }
+    if (selectedKind === 'wall') {
+      return room.walls.find((w) => w.id === selectedId)?.groupIds ?? [];
+    }
+    if (selectedKind === 'label') {
+      return (room.labels ?? []).find((l) => l.id === selectedId)?.groupIds ?? [];
+    }
+    if (selectedKind === 'opening') {
+      const op = room.openings.find((o) => o.id === selectedId);
+      if (op) return room.walls.find((w) => w.id === op.wallId)?.groupIds ?? [];
+    }
+    return null;
+  })();
+
+  const ungroupedCount =
+    room.furniture.filter((f) => !f.groupIds || f.groupIds.length === 0).length +
+    room.walls.filter((w) => !w.groupIds || w.groupIds.length === 0).length;
 
   return (
     <div className="scene-build-panel">
@@ -659,6 +709,143 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
         </div>
       </details>
 
+      {/* Room Groups — Isolate a single room cleanly in 2D & 3D */}
+      <details open className="quick-room-details" style={{ marginTop: 8 }}>
+        <summary>
+          Room Groups ({groups.length})
+          {focusedGroupId && <span className="group-solo-tag">SOLO</span>}
+        </summary>
+        <div className="sub-config-box" style={{ marginTop: 6 }}>
+          <form
+            className="group-add-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = groupDraftName.trim();
+              if (!clean) return;
+              onCreateGroup(clean);
+              setGroupDraftName('');
+            }}
+          >
+            <input
+              type="text"
+              placeholder="New room (e.g. Bedroom)..."
+              value={groupDraftName}
+              onChange={(e) => setGroupDraftName(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="secondary-btn compact"
+              disabled={!groupDraftName.trim()}
+              title="Create Room Group"
+            >
+              <FolderPlus size={12} /> Add
+            </button>
+          </form>
+
+          {hasAnyVisibilityFilter && (
+            <button
+              type="button"
+              className="secondary-btn compact"
+              style={{ width: '100%' }}
+              onClick={onShowAllGroups}
+            >
+              <Eye size={12} /> Show All Rooms &amp; Items
+            </button>
+          )}
+
+          {groups.length === 0 ? (
+            <p className="muted-tip" style={{ fontSize: 10.5 }}>
+              Group walls &amp; items by room to isolate a room cleanly in 2D and 3D cutaway.
+            </p>
+          ) : (
+            <div className="group-list">
+              {groups.map((g) => {
+                const count =
+                  room.furniture.filter((f) => f.groupIds?.includes(g.id)).length +
+                  room.walls.filter((w) => w.groupIds?.includes(g.id)).length;
+                const isSolo = focusedGroupId === g.id;
+                const isMemberOfSelected = selectedEntityGroups?.includes(g.id) ?? false;
+
+                return (
+                  <div
+                    key={g.id}
+                    className={`group-row ${isSolo ? 'solo' : ''} ${g.hidden ? 'dimmed' : ''}`}
+                  >
+                    <span className="scene-dot" style={{ background: g.color }} />
+                    <button
+                      type="button"
+                      className="group-name-btn"
+                      title={isSolo ? 'Exit Solo view' : `Solo / Focus only "${g.name}" in 2D & 3D`}
+                      onClick={() => onFocusGroup(isSolo ? null : g.id)}
+                    >
+                      <span>{g.name}</span>
+                      <small>{count}</small>
+                    </button>
+
+                    {selectedEntityGroups !== null && (
+                      <button
+                        type="button"
+                        className={`icon-btn tiny ${isMemberOfSelected ? 'active-ring' : ''}`}
+                        title={
+                          isMemberOfSelected
+                            ? `Remove selected from "${g.name}"`
+                            : `Add selected wall/item to "${g.name}"`
+                        }
+                        onClick={() => onToggleSelectedInGroup(g.id)}
+                      >
+                        <PlusCircle size={12} />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className={`icon-btn tiny ${isSolo ? 'active-ring' : ''}`}
+                      title={isSolo ? 'Exit Solo' : `Solo "${g.name}" (hide other rooms)`}
+                      onClick={() => onFocusGroup(isSolo ? null : g.id)}
+                    >
+                      <Crosshair size={12} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="icon-btn tiny"
+                      title={g.hidden ? `Show "${g.name}"` : `Hide "${g.name}"`}
+                      onClick={() => onToggleGroupHidden(g.id)}
+                    >
+                      {g.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="icon-btn tiny danger"
+                      title={`Delete group "${g.name}"`}
+                      onClick={() => onDeleteGroup(g.id)}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              <div className={`group-row ${hideUngrouped ? 'dimmed' : ''}`}>
+                <span className="scene-dot" style={{ background: '#64748b' }} />
+                <span className="group-name-static">
+                  Ungrouped <small>{ungroupedCount}</small>
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn tiny"
+                  title={hideUngrouped ? 'Show ungrouped walls/items' : 'Hide ungrouped walls/items'}
+                  onClick={onToggleHideUngrouped}
+                >
+                  {hideUngrouped ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
+
       {/* Kavelight-Style Scene Outliner */}
       <div className="scene-tree-wrap">
         <div className="asset-search-row" style={{ marginBottom: 6 }}>
@@ -675,20 +862,31 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
         <div className="scene-tree-list">
           {room.furniture
             .filter((f) => !q || f.name.toLowerCase().includes(q) || f.type.includes(q))
-            .map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={`scene-row ${selectedId === f.id ? 'active' : ''}`}
-                onClick={() => onSelect(f.id, 'furniture')}
-              >
-                <span className="scene-dot" style={{ background: f.color || '#94a3b8' }} />
-                <span className="scene-name">{f.name}</span>
-                <small>
-                  {f.width}×{f.depth}&quot;
-                </small>
-              </button>
-            ))}
+            .map((f) => {
+              const itemGroups = groups.filter((g) => f.groupIds?.includes(g.id));
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`scene-row ${selectedId === f.id ? 'active' : ''}`}
+                  onClick={() => onSelect(f.id, 'furniture')}
+                >
+                  <span className="scene-dot" style={{ background: f.color || '#94a3b8' }} />
+                  <span className="scene-name">{f.name}</span>
+                  {itemGroups.map((g) => (
+                    <span
+                      key={g.id}
+                      className="mini-group-dot"
+                      style={{ background: g.color }}
+                      title={g.name}
+                    />
+                  ))}
+                  <small>
+                    {f.width}×{f.depth}&quot;
+                  </small>
+                </button>
+              );
+            })}
         </div>
 
         <div className="scene-group-title" style={{ marginTop: 8 }}>
@@ -697,18 +895,29 @@ export const SceneBuildPanel: React.FC<SceneBuildPanelProps> = ({
         <div className="scene-tree-list">
           {room.walls
             .filter((_w, i) => !q || `wall ${i + 1}`.includes(q))
-            .map((w, idx) => (
-              <button
-                key={w.id}
-                type="button"
-                className={`scene-row ${selectedId === w.id ? 'active' : ''}`}
-                onClick={() => onSelect(w.id, 'wall')}
-              >
-                <span className="scene-dot" style={{ background: '#cbd5e1' }} />
-                <span className="scene-name">Wall {idx + 1}</span>
-                <small>{formatFeetInches(getWallLength(w))}</small>
-              </button>
-            ))}
+            .map((w, idx) => {
+              const wallGroups = groups.filter((g) => w.groupIds?.includes(g.id));
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`scene-row ${selectedId === w.id ? 'active' : ''}`}
+                  onClick={() => onSelect(w.id, 'wall')}
+                >
+                  <span className="scene-dot" style={{ background: '#cbd5e1' }} />
+                  <span className="scene-name">Wall {idx + 1}</span>
+                  {wallGroups.map((g) => (
+                    <span
+                      key={g.id}
+                      className="mini-group-dot"
+                      style={{ background: g.color }}
+                      title={g.name}
+                    />
+                  ))}
+                  <small>{formatFeetInches(getWallLength(w))}</small>
+                </button>
+              );
+            })}
           {room.openings
             .filter((o) => !q || o.type.includes(q))
             .map((op) => (

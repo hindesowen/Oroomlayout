@@ -7,6 +7,7 @@ import {
   MeasureMark,
   Opening,
   OverheadLabel,
+  RoomGroup,
   RoomState,
   Wall,
 } from '../types/room';
@@ -18,7 +19,8 @@ export type CollectionKey =
   | 'furniture'
   | 'measurements'
   | 'labels'
-  | 'featureNotes';
+  | 'featureNotes'
+  | 'groups';
 
 export interface FirebaseRoomDoc {
   meta?: {
@@ -34,6 +36,7 @@ export interface FirebaseRoomDoc {
   measurements?: Record<string, MeasureMark>;
   labels?: Record<string, OverheadLabel>;
   featureNotes?: Record<string, FeatureNote>;
+  groups?: Record<string, RoomGroup>;
 }
 
 export function sanitizeRoomId(raw: string | null | undefined): string {
@@ -137,6 +140,7 @@ export function roomStateToFirebaseDoc(
     measurements: arrayToRecord(room.measurements, onOversizedImage),
     labels: arrayToRecord(room.labels, onOversizedImage),
     featureNotes: arrayToRecord(room.featureNotes, onOversizedImage),
+    groups: arrayToRecord(room.groups, onOversizedImage),
   };
 }
 
@@ -155,6 +159,7 @@ export function firebaseDocToRoomState(doc: FirebaseRoomDoc): RoomState {
     featureNotes: recordToArray(doc.featureNotes).sort(
       (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
     ),
+    groups: recordToArray(doc.groups),
   };
 }
 

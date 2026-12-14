@@ -9,6 +9,7 @@ import {
   MeasureMark,
   Opening,
   OverheadLabel,
+  RoomGroup,
   RoomState,
   ScanReference,
   SnapIncrement,
@@ -139,6 +140,8 @@ export function App() {
   );
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [imageWarning, setImageWarning] = useState<string | null>(null);
+  const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
+  const [hideUngrouped, setHideUngrouped] = useState(false);
 
   const roomLatestRef = useRef(room);
   roomLatestRef.current = room;
@@ -417,6 +420,7 @@ export function App() {
             incoming.featureNotes ?? [],
             prev.featureNotes ?? []
           ),
+          groups: mergeProtectedList('groups', null, incoming.groups ?? [], prev.groups ?? []),
         }));
       },
       async () => {
@@ -454,7 +458,39 @@ export function App() {
     };
   }, [roomId, warnOversizedImage]);
 
-  const analysis = useMemo(() => analyzeRoom(room), [room]);
+  const visibleRoom = useMemo(() => {
+    const groups = room.groups ?? [];
+    const hiddenSet = new Set(groups.filter((g) => g.hidden).map((g) => g.id));
+    if (!focusedGroupId && !hideUngrouped && hiddenSet.size === 0) {
+      return room;
+    }
+
+    const isVisible = (groupIds?: string[]) => {
+      if (focusedGroupId) {
+        return Boolean(groupIds?.includes(focusedGroupId));
+      }
+      if (!groupIds || groupIds.length === 0) {
+        return !hideUngrouped;
+      }
+      return groupIds.some((gid) => !hiddenSet.has(gid));
+    };
+
+    const walls = room.walls.filter((w) => isVisible(w.groupIds));
+    const wallIdSet = new Set(walls.map((w) => w.id));
+    const openings = room.openings.filter((o) => wallIdSet.has(o.wallId));
+    const furniture = room.furniture.filter((f) => isVisible(f.groupIds));
+    const labels = (room.labels ?? []).filter((l) => isVisible(l.groupIds));
+
+    return {
+      ...room,
+      walls,
+      openings,
+      furniture,
+      labels,
+    };
+  }, [room, focusedGroupId, hideUngrouped]);
+
+  const analysis = useMemo(() => analyzeRoom(visibleRoom), [visibleRoom]);
 
   const prevNoteIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
@@ -583,13 +619,22 @@ export function App() {
 
   const handleAddWall = useCallback(
     (x1: number, y1: number, x2: number, y2: number, height: number) => {
-      const newWall: Wall = { id: makeId('w'), x1, y1, x2, y2, height, thickness: 5 };
+      const newWall: Wall = {
+        id: makeId('w'),
+        x1,
+        y1,
+        x2,
+        y2,
+        height,
+        thickness: 5,
+        groupIds: focusedGroupId ? [focusedGroupId] : undefined,
+      };
       commitRoom((prev) => ({ ...prev, walls: [...prev.walls, newWall] }));
       upsertEntityInFirebase(roomIdRef.current, 'walls', newWall.id, newWall, warnOversizedImage).catch(() => {});
       setSelectedId(newWall.id);
       setSelectedKind('wall');
     },
-    [commitRoom, warnOversizedImage]
+    [commitRoom, warnOversizedImage, focusedGroupId]
   );
 
   const handleAddOpening = useCallback(
@@ -651,6 +696,7 @@ export function App() {
         text: 'Room Zone',
         fontSize: 7,
         color: '#0f172a',
+        groupIds: focusedGroupId ? [focusedGroupId] : undefined,
       };
       commitRoom((prev) => ({ ...prev, labels: [...(prev.labels ?? []), lbl] }));
       upsertEntityInFirebase(roomIdRef.current, 'labels', lbl.id, lbl, warnOversizedImage).catch(() => {});
@@ -659,7 +705,7 @@ export function App() {
       if (isMobile) setMobileSheet('inspector');
       else setShowInspectorWin(true);
     },
-    [commitRoom, isMobile, warnOversizedImage]
+    [commitRoom, isMobile, warnOversizedImage, focusedGroupId]
   );
 
   const handleUpdateLabel = useCallback(
@@ -745,9 +791,10 @@ export function App() {
     let cy = 84;
     let w = 144;
     let d = 144;
-    if (room.walls.length > 0) {
-      const xs = room.walls.flatMap((wl) => [wl.x1, wl.x2]);
-      const ys = room.walls.flatMap((wl) => [wl.y1, wl.y2]);
+    const refWalls = visibleRoom.walls.length > 0 ? visibleRoom.walls : room.walls;
+    if (refWalls.length > 0) {
+      const xs = refWalls.flatMap((wl) => [wl.x1, wl.x2]);
+      const ys = refWalls.flatMap((wl) => [wl.y1, wl.y2]);
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
       const minY = Math.min(...ys);
@@ -773,6 +820,7 @@ export function App() {
       secondaryColor: '#c8a882',
       woodTexture: true,
       variant: 'planks',
+      groupIds: focusedGroupId ? [focusedGroupId] : undefined,
     };
     commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
     upsertEntityInFirebase(roomIdRef.current, 'furniture', item.id, item, warnOversizedImage).catch(() => {});
@@ -781,7 +829,7 @@ export function App() {
     setTool('select');
     if (isMobile) setMobileSheet(null);
     else setShowInspectorWin(true);
-  }, [room.walls, room.furniture, commitRoom, isMobile, warnOversizedImage]);
+  }, [visibleRoom.walls, room.walls, room.furniture, commitRoom, isMobile, warnOversizedImage, focusedGroupId]);
 
   const handleAddFurniture = useCallback(
     (
@@ -798,9 +846,10 @@ export function App() {
     ) => {
       let cx = 60;
       let cy = 84;
-      if (room.walls.length > 0) {
-        const xs = room.walls.flatMap((w) => [w.x1, w.x2]);
-        const ys = room.walls.flatMap((w) => [w.y1, w.y2]);
+      const refWalls = visibleRoom.walls.length > 0 ? visibleRoom.walls : room.walls;
+      if (refWalls.length > 0) {
+        const xs = refWalls.flatMap((w) => [w.x1, w.x2]);
+        const ys = refWalls.flatMap((w) => [w.y1, w.y2]);
         cx = Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
         cy = Math.round((Math.min(...ys) + Math.max(...ys)) / 2);
       }
@@ -838,6 +887,7 @@ export function App() {
         lightEnabled: spec.defaultLightEnabled,
         lightIntensity: spec.defaultLightIntensity,
         lightColor: spec.defaultLightColor,
+        groupIds: focusedGroupId ? [focusedGroupId] : undefined,
       };
       commitRoom((prev) => ({ ...prev, furniture: [...prev.furniture, item] }));
       upsertEntityInFirebase(roomIdRef.current, 'furniture', item.id, item, warnOversizedImage).catch(() => {});
@@ -847,8 +897,121 @@ export function App() {
       else setShowInspectorWin(true);
       setTool('select');
     },
-    [room.walls, room.furniture.length, commitRoom, isMobile, warnOversizedImage]
+    [visibleRoom.walls, room.walls, room.furniture.length, commitRoom, isMobile, warnOversizedImage, focusedGroupId]
   );
+
+  // Room Groups handlers
+  const handleCreateGroup = useCallback(
+    (name: string) => {
+      const palette = ['#38bdf8', '#30d158', '#f59e0b', '#a855f7', '#f43f5e', '#14b8a6'];
+      const grp: RoomGroup = {
+        id: makeId('grp'),
+        name,
+        color: palette[(room.groups?.length ?? 0) % palette.length],
+        hidden: false,
+      };
+      commitRoom((prev) => ({ ...prev, groups: [...(prev.groups ?? []), grp] }));
+      upsertEntityInFirebase(roomIdRef.current, 'groups', grp.id, grp).catch(() => {});
+    },
+    [room.groups?.length, commitRoom]
+  );
+
+  const handleToggleGroupHidden = useCallback(
+    (groupId: string) => {
+      let nextHidden = false;
+      commitRoom((prev) => ({
+        ...prev,
+        groups: (prev.groups ?? []).map((g) => {
+          if (g.id !== groupId) return g;
+          nextHidden = !g.hidden;
+          return { ...g, hidden: nextHidden };
+        }),
+      }));
+      if (nextHidden && focusedGroupId === groupId) setFocusedGroupId(null);
+      scheduleEntityPatch('groups', groupId, { hidden: nextHidden });
+    },
+    [commitRoom, focusedGroupId, scheduleEntityPatch]
+  );
+
+  const handleDeleteGroup = useCallback(
+    (groupId: string) => {
+      const stripGroup = (ids?: string[]) =>
+        ids ? ids.filter((id) => id !== groupId) : undefined;
+      const affectedWalls = roomLatestRef.current.walls.filter((w) =>
+        w.groupIds?.includes(groupId)
+      );
+      const affectedFurn = roomLatestRef.current.furniture.filter((f) =>
+        f.groupIds?.includes(groupId)
+      );
+      const affectedLabels = (roomLatestRef.current.labels ?? []).filter((l) =>
+        l.groupIds?.includes(groupId)
+      );
+
+      commitRoom((prev) => ({
+        ...prev,
+        groups: (prev.groups ?? []).filter((g) => g.id !== groupId),
+        walls: prev.walls.map((w) =>
+          w.groupIds?.includes(groupId) ? { ...w, groupIds: stripGroup(w.groupIds) } : w
+        ),
+        furniture: prev.furniture.map((f) =>
+          f.groupIds?.includes(groupId) ? { ...f, groupIds: stripGroup(f.groupIds) } : f
+        ),
+        labels: (prev.labels ?? []).map((l) =>
+          l.groupIds?.includes(groupId) ? { ...l, groupIds: stripGroup(l.groupIds) } : l
+        ),
+      }));
+      if (focusedGroupId === groupId) setFocusedGroupId(null);
+      deleteEntityFromFirebase(roomIdRef.current, 'groups', groupId).catch(() => {});
+      affectedWalls.forEach((w) =>
+        scheduleEntityPatch('walls', w.id, { groupIds: stripGroup(w.groupIds) ?? [] })
+      );
+      affectedFurn.forEach((f) =>
+        scheduleEntityPatch('furniture', f.id, { groupIds: stripGroup(f.groupIds) ?? [] })
+      );
+      affectedLabels.forEach((l) =>
+        scheduleEntityPatch('labels', l.id, { groupIds: stripGroup(l.groupIds) ?? [] })
+      );
+    },
+    [commitRoom, focusedGroupId, scheduleEntityPatch]
+  );
+
+  const handleToggleSelectedInGroup = useCallback(
+    (groupId: string) => {
+      if (!selectedId) return;
+      const toggle = (cur?: string[]) => {
+        const list = cur ?? [];
+        return list.includes(groupId) ? list.filter((x) => x !== groupId) : [...list, groupId];
+      };
+      if (selectedKind === 'furniture') {
+        const f = roomLatestRef.current.furniture.find((x) => x.id === selectedId);
+        if (f) handleUpdateFurniture(f.id, { groupIds: toggle(f.groupIds) });
+      } else if (selectedKind === 'wall') {
+        const w = roomLatestRef.current.walls.find((x) => x.id === selectedId);
+        if (w) handleUpdateWall(w.id, { groupIds: toggle(w.groupIds) });
+      } else if (selectedKind === 'label') {
+        const l = (roomLatestRef.current.labels ?? []).find((x) => x.id === selectedId);
+        if (l) handleUpdateLabel(l.id, { groupIds: toggle(l.groupIds) });
+      } else if (selectedKind === 'opening') {
+        const op = roomLatestRef.current.openings.find((x) => x.id === selectedId);
+        const w = op ? roomLatestRef.current.walls.find((x) => x.id === op.wallId) : null;
+        if (w) handleUpdateWall(w.id, { groupIds: toggle(w.groupIds) });
+      }
+    },
+    [selectedId, selectedKind, handleUpdateFurniture, handleUpdateWall, handleUpdateLabel]
+  );
+
+  const handleShowAllGroups = useCallback(() => {
+    setFocusedGroupId(null);
+    setHideUngrouped(false);
+    const hidden = (roomLatestRef.current.groups ?? []).filter((g) => g.hidden);
+    if (hidden.length > 0) {
+      commitRoom((prev) => ({
+        ...prev,
+        groups: (prev.groups ?? []).map((g) => ({ ...g, hidden: false })),
+      }));
+      hidden.forEach((g) => scheduleEntityPatch('groups', g.id, { hidden: false }));
+    }
+  }, [commitRoom, scheduleEntityPatch]);
 
   const handleDeleteFurniture = useCallback(
     (id: string) => {
@@ -1273,7 +1436,7 @@ export function App() {
           {(effectiveViewMode === '2d' || effectiveViewMode === 'split') && (
             <div className="pane-2d">
               <Canvas2D
-                room={room}
+                room={visibleRoom}
                 analysis={analysis}
                 tool={tool}
                 snap={snap}
@@ -1282,6 +1445,7 @@ export function App() {
                 selectedKind={selectedKind}
                 pendingOpeningConfig={pendingOpeningConfig}
                 defaultWallHeight={defaultWallHeight}
+                focusGroupKey={focusedGroupId || (hideUngrouped ? 'grouped-only' : 'all')}
                 safeInsets={
                   isMobile
                     ? { left: 10, right: 10, top: 56, bottom: 72 }
@@ -1317,13 +1481,14 @@ export function App() {
           {(effectiveViewMode === '3d' || effectiveViewMode === 'split') && (
             <div className="pane-3d">
               <Viewport3D
-                room={room}
+                room={visibleRoom}
                 analysis={analysis}
                 atmosphere={atmosphere}
                 onChangeAtmosphere={(patch) => setAtmosphere((prev) => ({ ...prev, ...patch }))}
                 selectedId={selectedId}
                 selectedKind={selectedKind === 'label' ? null : selectedKind}
                 scanRef={scanRef}
+                focusGroupKey={focusedGroupId || (hideUngrouped ? 'grouped-only' : 'all')}
                 safeInsets={
                   isMobile
                     ? { left: 10, right: 10, top: 56, bottom: 72 }
@@ -1402,6 +1567,7 @@ export function App() {
               pendingOpeningConfig={pendingOpeningConfig}
               onChangePendingOpening={setPendingOpeningConfig}
               selectedId={selectedId}
+              selectedKind={selectedKind}
               onSelect={handleSelect}
               onLoadPreset={handleLoadPreset}
               onQuickRectRoom={handleQuickRectRoom}
@@ -1409,6 +1575,15 @@ export function App() {
               onChangeScanRef={setScanRef}
               onUpdateFloorplanRef={handleUpdateFloorplanRef}
               onAddFloorSlab={handleAddFloorSlab}
+              focusedGroupId={focusedGroupId}
+              onFocusGroup={setFocusedGroupId}
+              hideUngrouped={hideUngrouped}
+              onToggleHideUngrouped={() => setHideUngrouped((v) => !v)}
+              onCreateGroup={handleCreateGroup}
+              onToggleGroupHidden={handleToggleGroupHidden}
+              onDeleteGroup={handleDeleteGroup}
+              onToggleSelectedInGroup={handleToggleSelectedInGroup}
+              onShowAllGroups={handleShowAllGroups}
             />
           </DraggableWindow>
         )}
@@ -1548,6 +1723,7 @@ export function App() {
                       pendingOpeningConfig={pendingOpeningConfig}
                       onChangePendingOpening={setPendingOpeningConfig}
                       selectedId={selectedId}
+                      selectedKind={selectedKind}
                       onSelect={handleSelect}
                       onLoadPreset={handleLoadPreset}
                       onQuickRectRoom={handleQuickRectRoom}
@@ -1555,6 +1731,15 @@ export function App() {
                       onChangeScanRef={setScanRef}
                       onUpdateFloorplanRef={handleUpdateFloorplanRef}
                       onAddFloorSlab={handleAddFloorSlab}
+                      focusedGroupId={focusedGroupId}
+                      onFocusGroup={setFocusedGroupId}
+                      hideUngrouped={hideUngrouped}
+                      onToggleHideUngrouped={() => setHideUngrouped((v) => !v)}
+                      onCreateGroup={handleCreateGroup}
+                      onToggleGroupHidden={handleToggleGroupHidden}
+                      onDeleteGroup={handleDeleteGroup}
+                      onToggleSelectedInGroup={handleToggleSelectedInGroup}
+                      onShowAllGroups={handleShowAllGroups}
                     />
                   )}
                   {mobileSheet === 'inspector' && (

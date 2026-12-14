@@ -68,6 +68,7 @@ export interface Wall {
   thickness: number; // inches
   color?: string;
   wallpaperImage?: string; // data URL
+  groupIds?: string[]; // room group memberships
 }
 
 export interface Opening {
@@ -106,6 +107,7 @@ export interface FurnitureItem {
   lightEnabled?: boolean;
   lightIntensity?: number;
   lightColor?: string;
+  groupIds?: string[];
 }
 
 export interface OverheadLabel {
@@ -115,6 +117,14 @@ export interface OverheadLabel {
   text: string;
   fontSize: number;
   color: string;
+  groupIds?: string[];
+}
+
+export interface RoomGroup {
+  id: string;
+  name: string;
+  color: string;
+  hidden?: boolean;
 }
 
 export interface FeatureNote {
@@ -178,6 +188,7 @@ export interface RoomState {
   measurements?: MeasureMark[];
   labels?: OverheadLabel[];
   featureNotes?: FeatureNote[];
+  groups?: RoomGroup[];
   floorplanRef?: FloorplanReference | null;
   floorColor?: string;
   floorImage?: string;

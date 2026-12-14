@@ -862,6 +862,42 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
           )}
         </div>
 
+        {/* Room Group Assignments */}
+        {(room.groups ?? []).length > 0 && (
+          <div className="custom-style-box">
+            <div className="sub-title">Room Groups</div>
+            <div className="chip-row">
+              {(room.groups ?? []).map((g) => {
+                const isMember = selectedFurniture.groupIds?.includes(g.id) ?? false;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`mini-chip ${isMember ? 'active' : ''}`}
+                    onClick={() => {
+                      const cur = selectedFurniture.groupIds ?? [];
+                      const next = isMember ? cur.filter((x) => x !== g.id) : [...cur, g.id];
+                      onUpdateFurniture(selectedFurniture.id, { groupIds: next });
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 6,
+                        height: 6,
+                        borderRadius: 99,
+                        background: g.color,
+                        marginRight: 4,
+                      }}
+                    />
+                    {g.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Live Clearances readout */}
         {selectedClearances.length > 0 && (
           <div className="clearance-summary">
@@ -991,6 +1027,41 @@ export const CustomizationBar: React.FC<CustomizationBarProps> = ({
             )}
           </div>
         </div>
+
+        {(room.groups ?? []).length > 0 && (
+          <div className="custom-style-box">
+            <div className="sub-title">Room Groups (Shared Walls Supported)</div>
+            <div className="chip-row">
+              {(room.groups ?? []).map((g) => {
+                const isMember = selectedWall.groupIds?.includes(g.id) ?? false;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`mini-chip ${isMember ? 'active' : ''}`}
+                    onClick={() => {
+                      const cur = selectedWall.groupIds ?? [];
+                      const next = isMember ? cur.filter((x) => x !== g.id) : [...cur, g.id];
+                      onUpdateWall(selectedWall.id, { groupIds: next });
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 6,
+                        height: 6,
+                        borderRadius: 99,
+                        background: g.color,
+                        marginRight: 4,
+                      }}
+                    />
+                    {g.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }

@@ -60,6 +60,7 @@ interface Canvas2DProps {
   onClearMeasurements: () => void;
   onFinishTool: () => void;
   onDragStateChange?: (active: { id: string; kind: 'furniture' | 'wall' | 'opening' | 'label' } | null) => void;
+  focusGroupKey?: string | null;
 }
 
 const TIER_COLORS: Record<ClearanceTier, { stroke: string; fill: string; text: string }> = {
@@ -113,6 +114,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   onClearMeasurements,
   onFinishTool,
   onDragStateChange,
+  focusGroupKey = null,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 700, height: 600 });
@@ -186,13 +188,14 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const lastRoomNameRef = useRef<string>('');
+  const lastFocusRef = useRef<string>('');
   useEffect(() => {
-    if (size.width > 100 && lastRoomNameRef.current !== room.name) {
-      lastRoomNameRef.current = room.name;
+    const key = `${room.name}::${focusGroupKey || 'all'}`;
+    if (size.width > 100 && lastFocusRef.current !== key) {
+      lastFocusRef.current = key;
       fitToRoom();
     }
-  }, [room.name, size.width, fitToRoom]);
+  }, [room.name, focusGroupKey, size.width, fitToRoom]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
