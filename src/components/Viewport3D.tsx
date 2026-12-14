@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AtmosphereSettings, RoomState, ScanReference } from '../types/room';
-import { extractRoomPolygons } from '../engine/geometry';
+import { extractRoomPolygons, pointInPolygon, polygonAreaSqFt } from '../engine/geometry';
 import { AnalysisResult } from '../engine/analyzer';
 import {
   buildFurnitureMesh,
@@ -59,13 +59,46 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   const warmBounceRef = useRef<THREE.PointLight | null>(null);
   const wallBundlesRef = useRef<WallMeshBundle[]>([]);
+  const ceilingGroupRef = useRef<THREE.Group | null>(null);
   const [cutawayWalls, setCutawayWalls] = useState(true);
   const cutawayRef = useRef(true);
+  const [eyeMode, setEyeMode] = useState(false);
+  const eyeModeRef = useRef(false);
+  const [walkFov, setWalkFov] = useState(72);
+  const walkFovRef = useRef(72);
+  const keysRef = useRef<Set<string>>(new Set());
+  const fpsRef = useRef({ yaw: 0, pitch: -0.04, dragging: false, lastX: 0, lastY: 0 });
   const [texVersion, setTexVersion] = useState(0);
 
   useEffect(() => {
     cutawayRef.current = cutawayWalls;
   }, [cutawayWalls]);
+
+  useEffect(() => {
+    walkFovRef.current = walkFov;
+    const cam = cameraRef.current;
+    if (cam && eyeModeRef.current) {
+      cam.fov = walkFov;
+      cam.updateProjectionMatrix();
+    }
+  }, [walkFov]);
+
+  useEffect(() => {
+    eyeModeRef.current = eyeMode;
+    const ctrl = controlsRef.current;
+    const cam = cameraRef.current;
+    const cg = ceilingGroupRef.current;
+    if (ctrl) {
+      ctrl.enabled = !eyeMode;
+    }
+    if (cg) {
+      cg.visible = eyeMode;
+    }
+    if (cam) {
+      cam.fov = eyeMode ? walkFovRef.current : 44;
+      cam.updateProjectionMatrix();
+    }
+  }, [eyeMode]);
 
   const safeInsetsRef = useRef(safeInsets);
   useEffect(() => {
@@ -109,6 +142,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     return {
       x: (minX + maxX) / 2,
       z: (minZ + maxZ) / 2,
+      spanX: Math.max(8, maxX - minX),
+      spanZ: Math.max(8, maxZ - minZ),
       radius: span * 0.72,
     };
   }, [room.walls, room.furniture]);
@@ -195,6 +230,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     scene.add(worldGroup);
     worldGroupRef.current = worldGroup;
 
+    const ceilingGroup = new THREE.Group();
+    ceilingGroup.visible = eyeModeRef.current;
+    scene.add(ceilingGroup);
+    ceilingGroupRef.current = ceilingGroup;
+
     const scanGroup = new THREE.Group();
     scene.add(scanGroup);
     scanGroupRef.current = scanGroup;
@@ -205,9 +245,28 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       downPos = { x: e.clientX, y: e.clientY };
+      if (eyeModeRef.current && e.button === 0) {
+        fpsRef.current.dragging = true;
+        fpsRef.current.lastX = e.clientX;
+        fpsRef.current.lastY = e.clientY;
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!eyeModeRef.current || !fpsRef.current.dragging) return;
+      const dx = e.clientX - fpsRef.current.lastX;
+      const dy = e.clientY - fpsRef.current.lastY;
+      fpsRef.current.lastX = e.clientX;
+      fpsRef.current.lastY = e.clientY;
+      fpsRef.current.yaw -= dx * 0.0055;
+      fpsRef.current.pitch = Math.max(
+        -1.35,
+        Math.min(1.35, fpsRef.current.pitch - dy * 0.005)
+      );
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      fpsRef.current.dragging = false;
       if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -220,8 +279,31 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
 
+    const onWheel = (e: WheelEvent) => {
+      if (!eyeModeRef.current) return;
+      e.preventDefault();
+      const yaw = fpsRef.current.yaw;
+      const step = (-e.deltaY / 100) * 0.65;
+      camera.position.x += -Math.sin(yaw) * step;
+      camera.position.z += -Math.cos(yaw) * step;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      keysRef.current.add(e.key.toLowerCase());
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.key.toLowerCase());
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -237,20 +319,57 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     ro.observe(container);
 
     let rafId = 0;
+    let lastTime = performance.now();
     const animate = () => {
       rafId = requestAnimationFrame(animate);
-      controls.update();
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (eyeModeRef.current) {
+        const ks = keysRef.current;
+        const turnSpeed = 1.65;
+        if (ks.has('q')) fpsRef.current.yaw += turnSpeed * dt;
+        if (ks.has('e')) fpsRef.current.yaw -= turnSpeed * dt;
+
+        const { yaw, pitch } = fpsRef.current;
+        camera.rotation.order = 'YXZ';
+        camera.rotation.set(pitch, yaw, 0);
+
+        let fwd = 0;
+        let strafe = 0;
+        if (ks.has('w') || ks.has('arrowup')) fwd += 1;
+        if (ks.has('s') || ks.has('arrowdown')) fwd -= 1;
+        if (ks.has('d') || ks.has('arrowright')) strafe += 1;
+        if (ks.has('a') || ks.has('arrowleft')) strafe -= 1;
+
+        if (fwd !== 0 || strafe !== 0) {
+          const mag = Math.hypot(fwd, strafe);
+          const nf = fwd / mag;
+          const ns = strafe / mag;
+          const speed = (ks.has('shift') ? 13.5 : 7.0) * dt;
+          const fx = -Math.sin(yaw);
+          const fz = -Math.cos(yaw);
+          const rx = Math.cos(yaw);
+          const rz = -Math.sin(yaw);
+          camera.position.x += (fx * nf + rx * ns) * speed;
+          camera.position.z += (fz * nf + rz * ns) * speed;
+        }
+        camera.position.y = 64 * S;
+      } else {
+        controls.update();
+      }
 
       const rc = roomCenterRef.current;
       const camDx = camera.position.x - rc.x;
       const camDz = camera.position.z - rc.z;
       const camHoriz = Math.hypot(camDx, camDz);
-      const isTopDown = camera.position.y > camHoriz * 2.4;
+      const isTopDown = !eyeModeRef.current && camera.position.y > camHoriz * 2.4;
 
-      // Clean cutaway toggle: swaps fullGroup vs cutawayGroup (never squashes doors/windows!)
+      // Clean cutaway toggle: in Eye Walk Mode always show full-height walls & ceiling
       for (const wb of wallBundlesRef.current) {
         let showCut = false;
-        if (cutawayRef.current && !isTopDown && camHoriz > 1) {
+        if (!eyeModeRef.current && cutawayRef.current && !isTopDown && camHoriz > 1) {
           const wallDx = wb.midX - rc.x;
           const wallDz = wb.midZ - rc.z;
           const dot =
@@ -271,7 +390,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       controls.dispose();
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
@@ -355,10 +478,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   useEffect(() => {
     const worldGroup = worldGroupRef.current;
+    const ceilingGroup = ceilingGroupRef.current;
     if (!worldGroup) return;
 
     while (worldGroup.children.length > 0) {
       worldGroup.remove(worldGroup.children[0]);
+    }
+    if (ceilingGroup) {
+      while (ceilingGroup.children.length > 0) {
+        ceilingGroup.remove(ceilingGroup.children[0]);
+      }
     }
     wallBundlesRef.current = [];
 
@@ -399,6 +528,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       side: THREE.DoubleSide,
     });
 
+    const eyeCeilingMat = new THREE.MeshStandardMaterial({
+      color: '#f1f5f9',
+      map: textures.plaster,
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    });
+
     const polys = extractRoomPolygons(room.walls);
     const maxWallHeight =
       room.walls.length > 0 ? Math.max(...room.walls.map((w) => w.height)) * S : 96 * S;
@@ -419,8 +555,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         floorMesh.position.y = 0.005;
         worldGroup.add(floorMesh);
 
-        // Invisible ceiling for Realistic lighting: blocks overhead sun so light enters ONLY through windows!
-        if (isRealistic) {
+        // Visible plaster ceiling (appears automatically in Eye Walk mode!)
+        if (ceilingGroup) {
+          const eyeCeilGeo = geo.clone();
+          const eyeCeilMesh = new THREE.Mesh(eyeCeilGeo, eyeCeilingMat);
+          eyeCeilMesh.receiveShadow = true;
+          eyeCeilMesh.castShadow = isRealistic;
+          eyeCeilMesh.position.y = maxWallHeight;
+          ceilingGroup.add(eyeCeilMesh);
+        }
+
+        // Invisible ceiling for Realistic lighting when not in Eye mode: light enters ONLY through windows
+        if (isRealistic && !eyeMode) {
           const ceilGeo = geo.clone();
           const ceilMesh = new THREE.Mesh(ceilGeo, shadowOnlyMat);
           ceilMesh.castShadow = true;
@@ -429,11 +575,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
     } else if (room.walls.length > 0 || room.furniture.length > 0) {
-      const pad = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), floorMat);
+      const padW = Math.max(18, (roomMetrics as { spanX?: number }).spanX || 18);
+      const padD = Math.max(18, (roomMetrics as { spanZ?: number }).spanZ || 18);
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(padW, padD), floorMat);
       pad.rotation.x = -Math.PI / 2;
       pad.position.set(roomMetrics.x, 0, roomMetrics.z);
       pad.receiveShadow = true;
       worldGroup.add(pad);
+      if (ceilingGroup) {
+        const ceilPad = new THREE.Mesh(new THREE.PlaneGeometry(padW, padD), eyeCeilingMat);
+        ceilPad.rotation.x = -Math.PI / 2;
+        ceilPad.position.set(roomMetrics.x, maxWallHeight, roomMetrics.z);
+        ceilingGroup.add(ceilPad);
+      }
     }
 
     for (const wall of room.walls) {
@@ -464,7 +618,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         buildFurnitureMesh(item, textures, isSel, hasErr, hasWarn, onTexReady, isNight)
       );
     }
-  }, [room, analysis, selectedId, selectedKind, textures, roomMetrics, texVersion, isRealistic, isNight]);
+  }, [room, analysis, selectedId, selectedKind, textures, roomMetrics, texVersion, isRealistic, isNight, eyeMode]);
 
   // Load 3D apartment scan (.obj / .glb / .gltf) into scanGroupRef when URL changes
   useEffect(() => {
@@ -578,13 +732,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
     const r = roomMetrics.radius;
-    ctrl.target.set(roomMetrics.x, preset === 'eye' ? 3.2 : 1.5, roomMetrics.z);
+
+    if (preset === 'eye') {
+      setEyeMode(true);
+      setCutawayWalls(false);
+      // Spawn inside largest closed room polygon so eye view starts inside the space
+      const polys = extractRoomPolygons(room.walls);
+      let spawnX = roomMetrics.x;
+      let spawnZ = roomMetrics.z;
+      if (polys.length > 0) {
+        const biggest = [...polys].sort((a, b) => polygonAreaSqFt(b) - polygonAreaSqFt(a))[0];
+        const avgX = biggest.reduce((s, p) => s + p.x, 0) / biggest.length;
+        const avgY = biggest.reduce((s, p) => s + p.y, 0) / biggest.length;
+        if (pointInPolygon({ x: avgX, y: avgY }, biggest)) {
+          spawnX = avgX * S;
+          spawnZ = avgY * S;
+        } else {
+          spawnX = ((biggest[0].x + biggest[2 % biggest.length].x) / 2) * S;
+          spawnZ = ((biggest[0].y + biggest[2 % biggest.length].y) / 2) * S;
+        }
+      }
+      cam.position.set(spawnX, 64 * S, spawnZ);
+      fpsRef.current.yaw = 0;
+      fpsRef.current.pitch = -0.04;
+      cam.rotation.order = 'YXZ';
+      cam.rotation.set(-0.04, 0, 0);
+      cam.fov = walkFovRef.current;
+      cam.updateProjectionMatrix();
+      return;
+    }
+
+    setEyeMode(false);
+    cam.fov = 44;
+    cam.updateProjectionMatrix();
+    ctrl.target.set(roomMetrics.x, 1.5, roomMetrics.z);
     if (preset === 'iso') {
       setCutawayWalls(true);
       cam.position.set(roomMetrics.x + r * 1.5, r * 1.48, roomMetrics.z + r * 1.6);
-    } else if (preset === 'eye') {
-      setCutawayWalls(true);
-      cam.position.set(roomMetrics.x + r * 0.15, 5.2, roomMetrics.z + r * 1.15);
     } else {
       cam.position.set(roomMetrics.x, Math.max(20, r * 2.45), roomMetrics.z + 0.3);
     }
@@ -605,23 +789,52 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }}
       >
         <span className="viewport-badge">3D View</span>
-        <button type="button" onClick={() => setCameraPreset('iso')} title="Isometric View">
+        <button
+          type="button"
+          className={!eyeMode ? 'active' : ''}
+          onClick={() => setCameraPreset('iso')}
+          title="Isometric View"
+        >
           <Box size={13} /> Iso
         </button>
-        <button type="button" onClick={() => setCameraPreset('eye')} title="Eye-Level View">
+        <button
+          type="button"
+          className={eyeMode ? 'active' : ''}
+          onClick={() => setCameraPreset('eye')}
+          title="Eye-Level Walk Mode (WASD + Ceiling + FOV)"
+        >
           <Eye size={13} /> Eye
         </button>
         <button type="button" onClick={() => setCameraPreset('top')} title="Top-Down 3D">
           <Compass size={13} /> Top
         </button>
-        <button
-          type="button"
-          onClick={() => setCutawayWalls((v) => !v)}
-          title="Toggle Smart Wall Cutaway"
-          className={cutawayWalls ? 'active' : ''}
-        >
-          <Layers size={13} /> {cutawayWalls ? 'Cutaway' : 'Full Walls'}
-        </button>
+        {!eyeMode && (
+          <button
+            type="button"
+            onClick={() => setCutawayWalls((v) => !v)}
+            title="Toggle Smart Wall Cutaway"
+            className={cutawayWalls ? 'active' : ''}
+          >
+            <Layers size={13} /> {cutawayWalls ? 'Cutaway' : 'Full Walls'}
+          </button>
+        )}
+
+        {eyeMode && (
+          <>
+            <span className="v3d-sep" />
+            <label className="v3d-fov-control" title="Camera Field of View">
+              <span>FOV {walkFov}°</span>
+              <input
+                type="range"
+                min={45}
+                max={105}
+                step={1}
+                value={walkFov}
+                onChange={(e) => setWalkFov(Number(e.target.value))}
+              />
+            </label>
+          </>
+        )}
 
         {onChangeAtmosphere && (
           <>
@@ -655,7 +868,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       </div>
 
       <div className="viewport-3d-hint" style={{ left: safeInsets.left, bottom: 12 }}>
-        Orbit: Drag · Pan: Right-drag · Zoom: Scroll · Select: Click
+        {eyeMode
+          ? 'Eye Walk Mode: WASD / Arrows Move · Drag: Look · Q/E: Turn · Shift: Fast · Scroll: Step'
+          : 'Orbit: Drag · Pan: Right-drag · Zoom: Scroll · Select: Click'}
       </div>
     </div>
   );

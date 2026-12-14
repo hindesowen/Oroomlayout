@@ -289,53 +289,197 @@ export function polygonAreaSqFt(poly: Vec2[]): number {
 }
 
 /**
- * Extracts closed room floor polygons by chaining wall endpoints within epsilon.
+ * Extracts all bounded interior room floor polygons from an arbitrary apartment wall graph
+ * (handles shared walls, T-junctions, crossing partitions, angled walls, and minor endpoint gaps).
  */
-export function extractRoomPolygons(walls: Wall[], eps = 2): Vec2[][] {
+export function extractRoomPolygons(walls: Wall[], eps = 4.5): Vec2[][] {
   if (walls.length < 3) return [];
-  const unused = new Set(walls.map((w) => w.id));
-  const polygons: Vec2[][] = [];
 
-  const near = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y) <= eps;
-
-  for (const seed of walls) {
-    if (!unused.has(seed.id)) continue;
-    const chain: Vec2[] = [
-      { x: seed.x1, y: seed.y1 },
-      { x: seed.x2, y: seed.y2 },
-    ];
-    const usedInChain = [seed.id];
-    let closed = false;
-
-    for (let guard = 0; guard < walls.length + 2; guard++) {
-      const tail = chain[chain.length - 1];
-      if (chain.length >= 3 && near(tail, chain[0])) {
-        chain.pop();
-        closed = true;
-        break;
+  const runExtraction = (snapEps: number): Vec2[][] => {
+    // 1. Cluster nearly coincident wall endpoints into canonical vertices
+    const vertices: Vec2[] = [];
+    const getOrAddVertex = (pt: Vec2): number => {
+      for (let i = 0; i < vertices.length; i++) {
+        if (Math.hypot(vertices[i].x - pt.x, vertices[i].y - pt.y) <= snapEps) {
+          return i;
+        }
       }
-      const nextWall = walls.find(
-        (w) =>
-          unused.has(w.id) &&
-          !usedInChain.includes(w.id) &&
-          (near({ x: w.x1, y: w.y1 }, tail) || near({ x: w.x2, y: w.y2 }, tail))
-      );
-      if (!nextWall) break;
-      usedInChain.push(nextWall.id);
-      if (near({ x: nextWall.x1, y: nextWall.y1 }, tail)) {
-        chain.push({ x: nextWall.x2, y: nextWall.y2 });
-      } else {
-        chain.push({ x: nextWall.x1, y: nextWall.y1 });
+      vertices.push({ x: pt.x, y: pt.y });
+      return vertices.length - 1;
+    };
+
+    const rawSegs: Array<[number, number]> = [];
+    for (const w of walls) {
+      if (Math.hypot(w.x2 - w.x1, w.y2 - w.y1) < 1) continue;
+      const a = getOrAddVertex({ x: w.x1, y: w.y1 });
+      const b = getOrAddVertex({ x: w.x2, y: w.y2 });
+      if (a !== b) rawSegs.push([a, b]);
+    }
+
+    // 2. Detect crossing segments and add intersection vertices
+    const crossCountLimit = rawSegs.length;
+    for (let i = 0; i < crossCountLimit; i++) {
+      const a1 = vertices[rawSegs[i][0]];
+      const a2 = vertices[rawSegs[i][1]];
+      for (let j = i + 1; j < crossCountLimit; j++) {
+        const b1 = vertices[rawSegs[j][0]];
+        const b2 = vertices[rawSegs[j][1]];
+        const dAx = a2.x - a1.x;
+        const dAy = a2.y - a1.y;
+        const dBx = b2.x - b1.x;
+        const dBy = b2.y - b1.y;
+        const denom = dAx * dBy - dAy * dBx;
+        if (Math.abs(denom) < 1e-6) continue;
+        const t = ((b1.x - a1.x) * dBy - (b1.y - a1.y) * dBx) / denom;
+        const u = ((b1.x - a1.x) * dAy - (b1.y - a1.y) * dAx) / denom;
+        if (t > 0.02 && t < 0.98 && u > 0.02 && u < 0.98) {
+          getOrAddVertex({ x: a1.x + t * dAx, y: a1.y + t * dAy });
+        }
       }
     }
 
-    if (closed && chain.length >= 3) {
-      usedInChain.forEach((id) => unused.delete(id));
-      polygons.push(chain);
+    // 3. Split segments at all T-junction vertices that lie on segment interiors
+    const edgeSet = new Set<string>();
+    const addEdge = (u: number, v: number) => {
+      if (u === v) return;
+      const lo = Math.min(u, v);
+      const hi = Math.max(u, v);
+      edgeSet.add(`${lo}:${hi}`);
+    };
+
+    for (const [u, v] of rawSegs) {
+      const a = vertices[u];
+      const b = vertices[v];
+      const splits: Array<{ idx: number; t: number }> = [
+        { idx: u, t: 0 },
+        { idx: v, t: 1 },
+      ];
+      for (let k = 0; k < vertices.length; k++) {
+        if (k === u || k === v) continue;
+        const { dist, t } = pointToSegmentDistance(vertices[k], a, b);
+        if (dist <= snapEps && t > 0.015 && t < 0.985) {
+          splits.push({ idx: k, t });
+        }
+      }
+      splits.sort((p, q) => p.t - q.t);
+      for (let s = 0; s < splits.length - 1; s++) {
+        addEdge(splits[s].idx, splits[s + 1].idx);
+      }
     }
+
+    // 4. Build adjacency & iteratively prune degree-1 dangling partition stubs
+    const adj = new Map<number, Set<number>>();
+    for (const key of edgeSet) {
+      const [lo, hi] = key.split(':').map(Number);
+      if (!adj.has(lo)) adj.set(lo, new Set());
+      if (!adj.has(hi)) adj.set(hi, new Set());
+      adj.get(lo)!.add(hi);
+      adj.get(hi)!.add(lo);
+    }
+
+    let pruned = true;
+    while (pruned) {
+      pruned = false;
+      for (const [v, nbrs] of adj.entries()) {
+        if (nbrs.size === 1) {
+          const other = Array.from(nbrs)[0];
+          adj.get(other)?.delete(v);
+          adj.delete(v);
+          pruned = true;
+        } else if (nbrs.size === 0) {
+          adj.delete(v);
+        }
+      }
+    }
+
+    // 5. Sort outgoing neighbors CCW by polar angle at each vertex
+    const sortedNbrs = new Map<number, number[]>();
+    for (const [u, nbrs] of adj.entries()) {
+      const pu = vertices[u];
+      const list = Array.from(nbrs).sort((a, b) => {
+        const angA = Math.atan2(vertices[a].y - pu.y, vertices[a].x - pu.x);
+        const angB = Math.atan2(vertices[b].y - pu.y, vertices[b].x - pu.x);
+        return angA - angB;
+      });
+      sortedNbrs.set(u, list);
+    }
+
+    // 6. Walk unvisited directed half-edges to extract minimal bounded interior faces
+    const visited = new Set<string>();
+    const polygons: Vec2[][] = [];
+    const maxSteps = vertices.length * 4 + 10;
+
+    for (const [startU, list] of sortedNbrs.entries()) {
+      for (const startV of list) {
+        const seedKey = `${startU}->${startV}`;
+        if (visited.has(seedKey)) continue;
+
+        const cycleIdx: number[] = [];
+        let u = startU;
+        let v = startV;
+        let closed = false;
+
+        for (let step = 0; step < maxSteps; step++) {
+          const heKey = `${u}->${v}`;
+          if (visited.has(heKey)) break;
+          visited.add(heKey);
+          cycleIdx.push(u);
+
+          const vNbrs = sortedNbrs.get(v);
+          if (!vNbrs || vNbrs.length === 0) break;
+          const backIdx = vNbrs.indexOf(u);
+          if (backIdx === -1) break;
+          const nextV = vNbrs[(backIdx - 1 + vNbrs.length) % vNbrs.length];
+          u = v;
+          v = nextV;
+          if (u === startU && v === startV) {
+            closed = true;
+            break;
+          }
+        }
+
+        if (closed && cycleIdx.length >= 3) {
+          // Signed shoelace area in screen coordinates (+Y down): > 0 is interior bounded face
+          const rawPoly = cycleIdx.map((idx) => vertices[idx]);
+          // Strip near-collinear intermediate vertices cleanly
+          const poly: Vec2[] = [];
+          for (let i = 0; i < rawPoly.length; i++) {
+            const prev = rawPoly[(i - 1 + rawPoly.length) % rawPoly.length];
+            const cur = rawPoly[i];
+            const next = rawPoly[(i + 1) % rawPoly.length];
+            const cross = Math.abs(
+              (cur.x - prev.x) * (next.y - cur.y) - (cur.y - prev.y) * (next.x - cur.x)
+            );
+            const segScale =
+              Math.hypot(cur.x - prev.x, cur.y - prev.y) +
+              Math.hypot(next.x - cur.x, next.y - cur.y);
+            if (cross > 0.05 * Math.max(1, segScale)) {
+              poly.push(cur);
+            }
+          }
+          if (poly.length < 3) continue;
+
+          let signedArea2 = 0;
+          for (let i = 0; i < poly.length; i++) {
+            const j = (i + 1) % poly.length;
+            signedArea2 += poly[i].x * poly[j].y - poly[j].x * poly[i].y;
+          }
+          // Ignore exterior infinite boundary face (signedArea2 < 0) and tiny micro-slivers
+          if (signedArea2 > 72) {
+            polygons.push(poly);
+          }
+        }
+      }
+    }
+
+    return polygons;
+  };
+
+  let polys = runExtraction(eps);
+  if (polys.length === 0 && eps < 10) {
+    polys = runExtraction(10);
   }
-
-  return polygons;
+  return polys;
 }
 
 /**

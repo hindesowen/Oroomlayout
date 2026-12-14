@@ -1356,6 +1356,25 @@ input[type='number']:focus,
   margin: 0 2px;
 }
 
+.v3d-fov-control {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.v3d-fov-control input[type='range'] {
+  width: 68px;
+  height: 4px;
+  accent-color: #0a84ff;
+  cursor: pointer;
+}
+
 .viewport-3d-hint {
   position: absolute;
   background: var(--glass-bg);
